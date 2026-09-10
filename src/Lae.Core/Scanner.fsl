@@ -1,0 +1,102 @@
+{
+open System.Globalization
+open System.Text
+open FSharp.Text.Lexing
+open Lae.Core.Diagnostics
+open Lae.Core.Tokens
+
+let private text input = LexBuffer<char>.LexemeString input
+
+let private span (input: LexBuffer<char>) =
+    let first = input.StartPos
+    let last = input.EndPos
+    { StartLine = first.Line
+      StartCol = first.Column + 1
+      EndLine = last.Line
+      EndCol = max (first.Column + 1) last.Column }
+
+let private emit kind input = Lexeme { Kind = kind; Span = span input }
+
+let private lineBreak (input: LexBuffer<char>) =
+    let result = emit TokenKind.Newline input
+    input.EndPos <- input.EndPos.NextLine
+    result
+
+let private invalid code message hint location =
+    Invalid (Diagnostic.lexical code message location (Some hint))
+
+let private unfinishedString location =
+    invalid DiagnosticCodes.UnclosedString "String não foi fechada." "Feche o texto com aspas duplas na mesma linha." location
+
+let private escape (source: string) =
+    match source[1] with
+    | 'n' -> '\n'
+    | 'r' -> '\r'
+    | 't' -> '\t'
+    | character -> character
+}
+
+let digit = ['0'-'9']
+let initial = '_' | '\Lu' | '\Ll' | '\Lt' | '\Lm' | '\Lo' | '\Nl'
+let eol = "\r\n" | '\r' | '\n'
+let symbol = "//=" | "//" | ".." | "->" | "==" | "!=" | "<=" | ">="
+           | "+=" | "-=" | "*=" | "/=" | "%=" | ['+' '-' '*' '/' '%' '&' '=' '<' '>' '(' ')' '[' ']' ',' ':']
+
+rule code = parse
+| ' '+ { code lexbuf }
+| "#[[" { OpenComment (span lexbuf) }
+| '#' { lineComment lexbuf }
+| eol { lineBreak lexbuf }
+| '"' { stringBody (StringBuilder()) (span lexbuf) lexbuf }
+| digit+ ('.' digit+)? {
+    let value = System.Double.Parse(text lexbuf, CultureInfo.InvariantCulture)
+    emit (TokenKind.Num value) lexbuf
+}
+| initial (initial | '\Nd')* {
+    let word = text lexbuf
+    emit (Map.tryFind word Vocabulary.words |> Option.defaultValue (TokenKind.Ident word)) lexbuf
+}
+| symbol { emit Vocabulary.symbols[text lexbuf] lexbuf }
+| '\t' {
+    invalid DiagnosticCodes.TabIndentation "Tabulação não é permitida no código lae." "Use espaços para indentar o bloco." (span lexbuf)
+}
+| eof { emit TokenKind.Eof lexbuf }
+| _ {
+    invalid DiagnosticCodes.UnexpectedCharacter (sprintf "Caractere inesperado '%s'." (text lexbuf))
+        "Remova ou substitua o caractere." (span lexbuf)
+}
+
+and lineComment = parse
+| [^ '\r' '\n']+ { lineComment lexbuf }
+| eol { lineBreak lexbuf }
+| eof { emit TokenKind.Eof lexbuf }
+
+and comment = parse
+| "#[[" { OpenComment (span lexbuf) }
+| "]]" { CloseComment }
+| eol {
+    lexbuf.EndPos <- lexbuf.EndPos.NextLine
+    comment lexbuf
+}
+| eof { emit TokenKind.Eof lexbuf }
+| _ { comment lexbuf }
+
+and stringBody (buffer: StringBuilder) opening = parse
+| '"' {
+    Lexeme { Kind = TokenKind.String (buffer.ToString()); Span = SourceSpan.combine opening (span lexbuf) }
+}
+| '\\' ['n' 'r' 't' '\\' '"'] {
+    buffer.Append(escape (text lexbuf)) |> ignore
+    stringBody buffer opening lexbuf
+}
+| '\\' [^ '\r' '\n'] {
+    invalid DiagnosticCodes.UnknownEscapeSequence (sprintf "Sequência de escape desconhecida '%s'." (text lexbuf))
+        "Use um dos escapes: \\n, \\r, \\t, \\\\ ou \\\"." (span lexbuf)
+}
+| '\\' { unfinishedString opening }
+| eol { unfinishedString opening }
+| eof { unfinishedString opening }
+| [^ '"' '\\' '\r' '\n']+ {
+    buffer.Append(text lexbuf) |> ignore
+    stringBody buffer opening lexbuf
+}
