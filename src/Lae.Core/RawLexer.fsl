@@ -1,0 +1,63 @@
+{
+#nowarn "62" "40" "25" "3391"
+open System
+open System.Globalization
+open FSharp.Text.Lexing
+open Lae.Core.Diagnostics
+open Lae.Core.Tokens
+
+let private lexeme (lexbuf: LexBuffer<char>) =
+    LexBuffer<char>.LexemeString lexbuf
+
+let private advanceLine (lexbuf: LexBuffer<char>) =
+    lexbuf.EndPos <- lexbuf.EndPos.NextLine
+
+let private spanOf (lexbuf: LexBuffer<char>) : SourceSpan =
+    let startLine = max 1 lexbuf.StartPos.Line
+    let startCol = lexbuf.StartPos.Column + 1
+    let endLine = max startLine lexbuf.EndPos.Line
+    let endCol = max startCol lexbuf.EndPos.Column
+    { StartLine = startLine
+      StartCol = startCol
+      EndLine = endLine
+      EndCol = endCol }
+
+let private parseFloat (text: string) : float =
+    Double.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture)
+}
+
+let digit = ['0'-'9']
+let identStart = '_' | '\Lu' | '\Ll' | '\Lt' | '\Lm' | '\Lo' | '\Nl'
+let identCont = identStart | '\Nd'
+let newline = '\r'? '\n'
+
+rule tokenize = parse
+| ' '+                 { tokenize lexbuf }
+| '\t'                 {
+    let sp = spanOf lexbuf
+    RawToken.LexError (
+        Diagnostic.lexical
+            DiagnosticCodes.TabIndentation
+            "Tabulação ('\\t') não é permitida na indentação ou espaçamento de código lae."
+            sp
+            (Some "Substitua tabulações por espaços.")
+    )
+}
+| newline              { let sp = spanOf lexbuf in advanceLine lexbuf; RawToken.Newline sp }
+| digit+ '.' digit+    { RawToken.Num (parseFloat (lexeme lexbuf), spanOf lexbuf) }
+| digit+               { RawToken.Num (parseFloat (lexeme lexbuf), spanOf lexbuf) }
+| '+'                  { RawToken.Plus (spanOf lexbuf) }
+| '='                  { RawToken.Eq (spanOf lexbuf) }
+| identStart identCont* { RawToken.Ident (lexeme lexbuf, spanOf lexbuf) }
+| eof                  { RawToken.Eof (spanOf lexbuf) }
+| _                    {
+    let ch = lexeme lexbuf
+    let sp = spanOf lexbuf
+    RawToken.LexError (
+        Diagnostic.lexical
+            DiagnosticCodes.UnexpectedCharacter
+            (sprintf "Caractere inesperado '%s'." ch)
+            sp
+            (Some "Remova ou substitua o caractere inválido.")
+    )
+}

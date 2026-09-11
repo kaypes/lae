@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="FsLexYacc" PrivateAssets="all" />
+    <PackageReference Include="FsLexYacc.Runtime" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 1-3: Diagnostics, Tokens, AST -->
+    <Compile Include="Diagnostics.fs" />
+    <Compile Include="Tokens.fs" />
+    <Compile Include="Ast.fs" />
+
+    <!-- 4: Lexer (FsLex emits Tokens.RawToken -> Layout Filter in Lexer.fs) -->
+    <FsLex Include="RawLexer.fsl">
+      <OtherFlags>--unicode --internal --module Lae.Core.Internal.RawLexer</OtherFlags>
+    </FsLex>
+    <Compile Include="$(FsLexOutputFolder)RawLexer.fs" />
+    <Compile Include="Lexer.fs" />
+
+    <!-- 5: Parser (FsYacc grammar -> Adapter + PT-BR diagnostics in Parser.fs) -->
+    <FsYacc Include="Grammar.fsy">
+      <OtherFlags>--module Lae.Core.Internal.Grammar --internal</OtherFlags>
+    </FsYacc>
+    <Compile Include="$(FsYaccOutputFolder)Grammar.fsi" />
+    <Compile Include="$(FsYaccOutputFolder)Grammar.fs" />
+    <Compile Include="Parser.fs" />
+  </ItemGroup>
+</Project>

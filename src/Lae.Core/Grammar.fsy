@@ -1,0 +1,67 @@
+%{
+#nowarn "62" "40" "25" "3391"
+open FSharp.Text.Lexing
+open FSharp.Text.Parsing
+open Lae.Core.Diagnostics
+open Lae.Core.Ast
+
+let private spanFromRange (startPos: Position, endPos: Position) : SourceSpan =
+    let startLine = max 1 startPos.Line
+    let startCol = startPos.Column + 1
+    let endLine = max startLine endPos.Line
+    let endCol = max startCol endPos.Column
+    { StartLine = startLine
+      StartCol = startCol
+      EndLine = endLine
+      EndCol = endCol }
+
+let parse_error_rich =
+    Some (fun (ctxt: ParseErrorContext<_>) ->
+        let sp = spanFromRange ctxt.ParseState.ResultRange
+        let cur = ctxt.CurrentToken |> Option.map box
+        raise (LaeSyntaxException (cur, ctxt.ShiftTokens, sp)))
+%}
+
+%start program
+
+%token <float> NUM
+%token <string> IDENT
+%token PLUS EQ
+%token NEWLINE INDENT DEDENT EOF
+
+%type <Lae.Core.Ast.Program> program
+%type <Lae.Core.Ast.Stmt list> stmts
+%type <Lae.Core.Ast.Stmt> stmt
+%type <Lae.Core.Ast.Expr> expr
+%type <Lae.Core.Ast.Expr> primary
+
+%%
+
+program:
+    | stmts EOF { { Statements = List.rev $1 } }
+
+stmts:
+    | /* empty */ { [] }
+    | stmts stmt { $2 :: $1 }
+
+stmt:
+    | IDENT EQ expr NEWLINE {
+        let targetSpan = spanFromRange (parseState.InputRange(1))
+        let fullSpan = spanFromRange parseState.ResultRange
+        SAssign (EVar ($1, targetSpan), AssignOp.Assign, $3, fullSpan)
+      }
+    | expr NEWLINE {
+        let fullSpan = spanFromRange parseState.ResultRange
+        SExpr ($1, fullSpan)
+      }
+
+expr:
+    | expr PLUS primary {
+        let fullSpan = spanFromRange parseState.ResultRange
+        EBinOp (BinOp.Add, $1, $3, fullSpan)
+      }
+    | primary { $1 }
+
+primary:
+    | NUM { ENum ($1, spanFromRange parseState.ResultRange) }
+    | IDENT { EVar ($1, spanFromRange parseState.ResultRange) }
