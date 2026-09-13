@@ -1,0 +1,216 @@
+%{
+open FSharp.Text.Lexing
+open FSharp.Text.Parsing
+open Lae.Core.Ast
+open Lae.Core.Diagnostics
+
+let range (first: Position, last: Position) =
+    { StartLine = first.Line
+      StartCol = first.Column + 1
+      EndLine = last.Line
+      EndCol = max 1 last.Column }
+
+let location (state: IParseState) = range state.ResultRange
+let input (state: IParseState) index = range (state.InputRange index)
+let bin state op a b = EBinOp (op, a, b, location state)
+let unary state op a = EUnary (op, a, location state)
+
+let loop state name source step body =
+    let span = location state
+    match source, step with
+    | ERange (first, last, _), _ -> SForRange (name, first, last, step, body, span)
+    | expr, None -> SForEach (name, expr, body, span)
+    | _, Some amount ->
+        Diagnostic.syntax DiagnosticCodes.UnexpectedToken "A cláusula 'passo' exige um intervalo." (Expr.span amount)
+            (Some "Use 'para i em inicio..fim passo p:'.")
+        |> Lae.Core.SyntaxErrors.InvalidProduction
+        |> raise
+
+let parse_error_rich =
+    Some (fun (context: ParseErrorContext<_>) ->
+        raise (Lae.Core.SyntaxErrors.Expected context.ShiftTokens))
+%}
+
+%start program
+%type <Lae.Core.Ast.Program> program
+
+%token <float> NUM
+%token <bool> BOOL
+%token <string> STRING IDENT
+%token NULL
+%token FUNC ESTRUTURA SE SENAO ENQUANTO PARA EM PASSO RETORNA CONST PARE CONTINUE E OU NEGA
+%token PLUS MINUS STAR SLASH SLASHSLASH PERCENT DOTDOT ARROW AMP EQ EQEQ BANGEQ LT LTEQ GT GTEQ
+%token PLUSEQ MINUSEQ STAREQ SLASHEQ SLASHSLASHEQ PERCENTEQ
+%token LPAREN RPAREN LBRACKET RBRACKET COMMA COLON NEWLINE INDENT DEDENT EOF PREFIX
+
+%left OU
+%left E
+%right NEGA
+%left EQEQ BANGEQ
+%left LT LTEQ GT GTEQ EM
+%left DOTDOT
+%left PLUS MINUS
+%left STAR SLASH SLASHSLASH PERCENT
+%right PREFIX
+%left LPAREN LBRACKET ARROW
+
+%%
+program:
+    | statements EOF { { Statements = List.rev $1 } }
+
+statements:
+    | { [] }
+    | statements statement { $2 :: $1 }
+
+block:
+    | NEWLINE INDENT statements DEDENT { List.rev $3 }
+
+statement:
+    | expression NEWLINE { SExpr ($1, location parseState) }
+    | expression assignment expression NEWLINE { SAssign ($1, None, $2, $3, location parseState) }
+    | IDENT COLON annotation EQ expression NEWLINE {
+        SAssign (EVar ($1, input parseState 1), Some $3, AssignOp.Assign, $5, location parseState)
+    }
+    | CONST IDENT typeHint EQ expression NEWLINE { SConst ($2, $3, $5, location parseState) }
+    | RETORNA result guard NEWLINE { SReturn ($2, $3, location parseState) }
+    | PARE guard NEWLINE { SBreak ($2, location parseState) }
+    | CONTINUE guard NEWLINE { SContinue ($2, location parseState) }
+    | SE expression COLON block alternatives {
+        let branches, otherwise = $5
+        let header = SourceSpan.combine (input parseState 1) (input parseState 3)
+        SIf (($2, $4, header) :: branches, otherwise, location parseState)
+    }
+    | ENQUANTO expression COLON block { SWhile ($2, $4, location parseState) }
+    | PARA IDENT EM expression step COLON block { loop parseState $2 $4 $5 $7 }
+    | FUNC IDENT LPAREN parameters RPAREN resultType COLON block {
+        SFuncDecl ($2, $4, $6, $8, location parseState)
+    }
+    | ESTRUTURA IDENT COLON NEWLINE INDENT fields DEDENT {
+        SStructDecl ($2, List.rev $6, location parseState)
+    }
+
+assignment:
+    | EQ { AssignOp.Assign }
+    | PLUSEQ { AssignOp.AddAssign }
+    | MINUSEQ { AssignOp.SubAssign }
+    | STAREQ { AssignOp.MulAssign }
+    | SLASHEQ { AssignOp.DivAssign }
+    | SLASHSLASHEQ { AssignOp.FloorDivAssign }
+    | PERCENTEQ { AssignOp.ModAssign }
+
+result:
+    | { None }
+    | expression { Some $1 }
+
+guard:
+    | { None }
+    | SE expression { Some $2 }
+
+step:
+    | { None }
+    | PASSO expression { Some $2 }
+
+alternatives:
+    | { [], None }
+    | SENAO COLON block { [], Some $3 }
+    | SENAO SE expression COLON block alternatives {
+        let branches, otherwise = $6
+        let header = SourceSpan.combine (input parseState 1) (input parseState 4)
+        ($3, $5, header) :: branches, otherwise
+    }
+
+typeHint:
+    | { None }
+    | COLON annotation { Some $2 }
+
+resultType:
+    | { None }
+    | ARROW annotation { Some $2 }
+
+annotation:
+    | IDENT { TName ($1, location parseState) }
+    | STAR annotation { TPointer ($2, location parseState) }
+
+parameters:
+    | { [] }
+    | parameterList { List.rev $1 }
+
+parameterList:
+    | parameter { [$1] }
+    | parameterList COMMA parameter { $3 :: $1 }
+
+parameter:
+    | IDENT typeHint { { Name = $1; TypeAnnotation = $2; Span = location parseState } }
+
+fields:
+    | field { [$1] }
+    | fields field { $2 :: $1 }
+
+field:
+    | IDENT typeHint defaultValue NEWLINE {
+        { Name = $1; TypeAnnotation = $2; DefaultValue = $3; Span = location parseState }
+    }
+
+defaultValue:
+    | { None }
+    | EQ expression { Some $2 }
+
+arguments:
+    | { [] }
+    | argumentList { List.rev $1 }
+
+argumentList:
+    | argument { [$1] }
+    | argumentList COMMA argument { $3 :: $1 }
+
+argument:
+    | IDENT COLON expression { Named ($1, $3, location parseState) }
+    | expression { Positional $1 }
+
+elements:
+    | { [] }
+    | elementList { List.rev $1 }
+
+elementList:
+    | expression { [$1] }
+    | elementList COMMA expression { $3 :: $1 }
+
+expression:
+    | NUM { ENum ($1, location parseState) }
+    | BOOL { EBool ($1, location parseState) }
+    | STRING { EString ($1, location parseState) }
+    | NULL { ENull (location parseState) }
+    | IDENT { EVar ($1, location parseState) }
+    | LPAREN expression RPAREN { $2 }
+    | LBRACKET elements RBRACKET { EVectorLiteral ($2, location parseState) }
+    | expression LPAREN arguments RPAREN %prec LPAREN { ECall ($1, $3, location parseState) }
+    | expression LBRACKET expression RBRACKET %prec LBRACKET { EIndex ($1, $3, location parseState) }
+    | expression ARROW IDENT %prec ARROW { EFieldAccess ($1, $3, location parseState) }
+    | AMP expression %prec PREFIX { unary parseState UnaryOp.AddrOf $2 }
+    | STAR expression %prec PREFIX { unary parseState UnaryOp.Deref $2 }
+    | MINUS expression %prec PREFIX { unary parseState UnaryOp.Neg $2 }
+    | NEGA expression { unary parseState UnaryOp.Not $2 }
+    | expression STAR expression { bin parseState BinOp.Mul $1 $3 }
+    | expression SLASH expression { bin parseState BinOp.Div $1 $3 }
+    | expression SLASHSLASH expression { bin parseState BinOp.FloorDiv $1 $3 }
+    | expression PERCENT expression { bin parseState BinOp.Mod $1 $3 }
+    | expression PLUS expression { bin parseState BinOp.Add $1 $3 }
+    | expression MINUS expression { bin parseState BinOp.Sub $1 $3 }
+    | expression DOTDOT expression {
+        match $1 with
+        | ERange (_, _, prior) when prior = input parseState 1 ->
+            Diagnostic.syntax DiagnosticCodes.UnexpectedToken "Intervalos não podem ser encadeados." (input parseState 2)
+                (Some "Especifique apenas um início e um fim para o intervalo.")
+            |> Lae.Core.SyntaxErrors.InvalidProduction
+            |> raise
+        | first -> ERange (first, $3, location parseState)
+    }
+    | expression LT expression { bin parseState BinOp.Lt $1 $3 }
+    | expression LTEQ expression { bin parseState BinOp.LtEq $1 $3 }
+    | expression GT expression { bin parseState BinOp.Gt $1 $3 }
+    | expression GTEQ expression { bin parseState BinOp.GtEq $1 $3 }
+    | expression EM expression { bin parseState BinOp.In $1 $3 }
+    | expression EQEQ expression { bin parseState BinOp.Eq $1 $3 }
+    | expression BANGEQ expression { bin parseState BinOp.NotEq $1 $3 }
+    | expression E expression { bin parseState BinOp.And $1 $3 }
+    | expression OU expression { bin parseState BinOp.Or $1 $3 }
