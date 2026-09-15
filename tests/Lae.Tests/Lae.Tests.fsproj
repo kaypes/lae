@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <Compile Include="TracerTests.fs" />
+    <Compile Include="DiagnosticsTests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
 </Project>
