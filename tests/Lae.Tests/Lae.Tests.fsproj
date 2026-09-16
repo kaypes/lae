@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <GenerateProgramFile>false</GenerateProgramFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Lae.Core/Lae.Core.fsproj" />
+    <PackageReference Include="Expecto" Version="11.1.1" />
+    <PackageReference Include="Expecto.FsCheck" Version="11.1.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="DiagnosticsTests.fs" />
+    <Compile Include="LexerTests.fs" />
+    <Compile Include="ParserTests.fs" />
+    <Compile Include="Program.fs" />
+  </ItemGroup>
+</Project>

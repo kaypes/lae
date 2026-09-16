@@ -1,0 +1,607 @@
+#[[
+ EXEMPLO COMPLETO DA LINGUAGEM — rascunho consolidado
+ Livro interativo de estruturas de dados e algoritmos (DSA).
+
+ Sintaxe: func, estrutura, construtores diretos, blocos por indentação.
+ Tipagem dinâmica; anotações opcionais apenas informativas.
+ Nomes de tipos em PascalCase: Num, Bool, String, No, NoArvore.
+ Não impõem restrições de tipo em execução, como no Python.
+ Campos de estruturas acessíveis exclusivamente por ->.
+ Ponteiros simulados: &, *, ** e nulo.
+ Comentários: # para linha; blocos com delimitadores como este.
+ Divisão real: /; divisão inteira: //.
+ Intervalos: .. inclusivo nos dois extremos; passo padrão +1.
+ Passo negativo explícito para intervalos decrescentes.
+ Vetores dinâmicos: v = [1, 2, 3, 4]; vazio = [].
+ Crescimento e redução: adicionar(v, valor), inserir(v, i, valor), remover(v, i).
+ Indexação: v[0], v[i], v[i + 1]; campos somente por ->.
+ Operadores lógicos: e, ou, nega (e/ou com curto-circuito).
+ ** e *** são apenas desreferências múltiplas ou anotações de ponteiros.
+ Não existe atribuição simultânea.
+
+ Este arquivo é uma referência de design, ainda não executada.
+ As regras pendentes e extensões candidatas estão no final.
+]]
+
+# ------------------------------------------------------------
+# 1. Estruturas, tipos e valores padrão
+# ------------------------------------------------------------
+
+estrutura No:
+    valor: Num
+    prox: No
+
+estrutura NoArvore:
+    valor: Num
+    esquerda: NoArvore
+    direita: NoArvore
+
+# A chamada No(10) cria uma estrutura e retorna um ponteiro.
+# Campos omitidos recebem nulo, sem exigir valor padrão explícito.
+# Anotações recursivas como prox: No são informativas.
+# Campos usam exclusivamente ->; não há construção por valor.
+
+# ------------------------------------------------------------
+# 2. Funções, declarações e operadores
+# ------------------------------------------------------------
+
+func soma(a, b):
+    retorna a + b
+
+func multiplicar(a, b):
+    retorna a * b
+
+# Exemplo isolado de assinatura com anotações informativas.
+func identidade(x: Num) -> Num:
+    retorna x
+
+func demonstrar_basico():
+    a = 3
+    b = 7
+    c = "oii"
+    v = verdadeiro
+    const LIMITE = 100
+
+    dinamica = 11
+    dinamica = "agora um texto"
+    imprima(dinamica)
+    dinamica = nulo
+    imprima(dinamica)
+
+    # Anotações documentam a intenção, mas não restringem valores.
+    # Outros exemplos: nome: String, ativo: Bool.
+    exemplo: Num = 10
+    exemplo = "agora um texto" # permitido mesmo com anotação
+    exemplo = nulo
+    imprima(exemplo)
+
+    # A assinatura anotada também não impõe tipos em execução.
+    imprima(identidade("oi")) # oi
+    # LIMITE = 200 # erro: constante
+
+    imprima(c)
+    imprima(a + b)
+    imprima(b - a)
+    imprima(a * b)
+    imprima(b / a)
+    imprima(b // a)
+    imprima(b % a)
+    imprima(-a)
+
+    a += 2
+    b -= 1
+    a *= 2
+    b /= 2
+    a //= 2
+    a %= 3
+
+    imprima(a == b)
+    imprima(a != b)
+    imprima(a < b)
+    imprima(a <= b)
+    imprima(a > b)
+    imprima(a >= b)
+
+    imprima(verdadeiro e falso)
+    imprima(verdadeiro ou falso)
+    imprima(nega v)
+
+    se a > b:
+        imprima("a é maior")
+    senao se a == b:
+        imprima("a e b são iguais")
+    senao:
+        imprima("b é maior")
+
+    se v:
+        v = falso
+    senao se nega v:
+        v = verdadeiro
+
+    v = nega v
+    imprima(v)
+    imprima(nega (a == b ou v))
+    # Comparações têm precedência sobre nega, que precede e e ou.
+    afirme(nega 2 == 3) # equivale a nega (2 == 3)
+    afirme(nega 2 == 3 e 4 > 1) # equivale a (nega (2 == 3)) e (4 > 1)
+    afirme(nega falso ou falso) # equivale a (nega falso) ou falso
+    imprima(soma(a, b))
+    imprima(multiplicar(3, 4))
+    imprima(Num("42"))
+    afirme(Num("42") == 42)
+
+    # Troca explícita, sem atribuição simultânea.
+    temp = a
+    a = b
+    b = temp
+
+# ------------------------------------------------------------
+# 3. Laços, intervalos e guardas
+# ------------------------------------------------------------
+
+func demonstrar_lacos():
+    x = 11
+    z = 0
+
+    para i em 0..x:
+        z += i
+
+    enquanto z > x:
+        imprima(z)
+        z -= 1
+
+    imprima(z)
+
+    para i em 0..5: # 0, 1, 2, 3, 4, 5
+        imprima(i)
+
+    para i em 3..3: # somente 3
+        imprima(i)
+
+    para i em 5..0 passo -1: # 5, 4, 3, 2, 1, 0
+        imprima(i)
+
+    para i em 0..10 passo 2: # 0, 2, 4, 6, 8, 10
+        imprima(i)
+
+    para i em 5..0 passo -2: # 5, 3, 1
+        imprima(i)
+
+    # Intervalos vazios quando o sinal do passo não permite avançar.
+    para i em 5..0: # nenhuma iteração
+        afirme(falso)
+
+    para i em 0..-1: # nenhuma iteração
+        afirme(falso)
+
+    para i em 0..5 passo -1: # nenhuma iteração
+        afirme(falso)
+
+    # para i em 0..5 passo 0: # erro: passo zero
+
+    para i em 0..10:
+        se i % 2 == 0:
+            continue
+        se i > 5:
+            pare
+        imprima(i) # 1, 3, 5
+
+    para i em 0..10:
+        continue se i % 2 == 0
+        pare se i > 5
+        imprima(i)
+
+# ------------------------------------------------------------
+# 4. Vetores dinâmicos e matrizes
+# ------------------------------------------------------------
+
+func demonstrar_vetores():
+    valores = [7, 3, 9, 1, 5]
+    nomes = ["Ana", "Maria"]
+    nos = [nulo, nulo, nulo]
+
+    valores[0] = 10
+    valores[2] += 1
+
+    i = 1
+    afirme(valores[i] == 3)
+    afirme(valores[i + 1] == 10)
+
+    p = &valores[2]
+    *p = 42
+    afirme(valores[2] == 42)
+
+    nos[0] = No(8)
+    imprima(nos[0]->valor)
+    imprima(nomes[0])
+
+    imprima(tamanho(valores))
+    imprima(42 em valores)
+
+    para valor em valores:
+        imprima(valor)
+
+    para i em 0..(tamanho(valores) - 1):
+        imprima(valores[i])
+
+    vazio = []
+    para i em 0..(tamanho(vazio) - 1):
+        afirme(falso) # nenhuma iteração; não acessa índices inválidos
+
+    # Literais criam vetores diretamente, sem tipo ou capacidade declarados.
+    v = [1, 2, 3, 4]
+    adicionar(v, 5)
+    afirme(tamanho(v) == 5)
+    afirme(v[4] == 5)
+
+    # Inserção e remoção alteram o próprio vetor, inclusive por referências.
+    ref = v
+    p = &v[1]
+    inserir(v, 0, 10) # [10, 1, 2, 3, 4, 5]
+    afirme(tamanho(ref) == 6)
+    afirme(p == &v[2]) # ponteiro acompanha a célula, não o índice
+    *p = 20
+    afirme(v[2] == 20)
+    removido = remover(v, 0) # [1, 20, 3, 4, 5]
+    afirme(removido == 10)
+    afirme(tamanho(ref) == 5)
+    afirme(p == &v[1])
+
+    # Vetores podem conter valores de tipos diferentes.
+    misto = [1, "texto", verdadeiro, nulo]
+    adicionar(misto, No(8))
+    afirme(misto[4]->valor == 8)
+
+    # Construção incremental de um vetor com tamanho calculado.
+    n = 5
+    quadrados = []
+    para i em 0..(n - 1):
+        adicionar(quadrados, i * i)
+    afirme(tamanho(quadrados) == n)
+    afirme(quadrados[4] == 16)
+
+    matriz = [
+        [1, 2, 3],
+        [4, 5, 6],
+        [7, 8, 9]
+    ]
+
+    matriz[1][2] = 10
+    q = &matriz[1][2]
+    *q = 20
+    afirme(matriz[1][2] == 20)
+
+    # Matrizes são vetores de vetores, com linhas independentes.
+    tabela = []
+    para i em 0..2:
+        linha = []
+        para j em 0..3:
+            adicionar(linha, 0)
+        adicionar(tabela, linha)
+    tabela[2][3] = 99
+    imprima(tabela[2][3])
+    afirme(tabela[0][3] == 0)
+
+    # Cada linha também pode crescer ou diminuir independentemente.
+    adicionar(tabela[0], 7)
+    afirme(tamanho(tabela[0]) == 5)
+    afirme(tamanho(tabela[1]) == 4)
+
+# ------------------------------------------------------------
+# 5. Ponteiros, indireção e identidade
+# ------------------------------------------------------------
+
+func demonstrar_ponteiros():
+    a = 3
+    b = 5
+    p: *Num = &a
+    q = &p
+    r = &q
+
+    imprima(*p) # 3
+    *p = 10
+    afirme(a == 10)
+
+    *q = &b
+    **q = 20
+    afirme(b == 20)
+
+    ***r = 30
+    afirme(b == 30)
+    afirme(p == &b)
+    afirme(p != &a)
+
+    p = nulo
+    se p == nulo ou *p == 0:
+        imprima("Curto-circuito: acesso a nulo evitado")
+
+    se p != nulo e *p > 0:
+        imprima(*p)
+
+# ------------------------------------------------------------
+# 6. Alocação, campos e endereços de campos
+# ------------------------------------------------------------
+
+func demonstrar_nos():
+    a = No(10)
+    b = No(5)
+    c = No(7)
+
+    afirme(a->prox == nulo)
+    afirme(b->prox == nulo)
+    afirme(c->prox == nulo)
+
+    # Também é possível fornecer um vínculo na construção.
+    ligado = No(8, a)
+    afirme(ligado->prox == a)
+    nomeado = No(valor: 9, prox: b)
+    afirme(nomeado->prox == b)
+
+    a->prox = b
+    b->prox = c
+
+    p = &a->prox
+    se *p == b:
+        *p = c
+
+    valor = &a->valor
+    *valor = 42
+    afirme(a->valor == 42)
+    afirme(a->prox->valor == 7)
+
+    alvo = &a
+    pp = &alvo
+    *pp = &b
+    afirme((*alvo)->valor == 5)
+
+    outro = No(5)
+    afirme(outro != b) # igualdade por identidade do ponteiro
+    outro = b
+    afirme(outro == b)
+
+# ------------------------------------------------------------
+# 7. Retornos condicionais e recursão
+# ------------------------------------------------------------
+
+func fatorial(n):
+    retorna 1 se n <= 1
+    retorna n * fatorial(n - 1)
+
+func imprimir_lista(p):
+    retorna se p == nulo
+    imprima(p->valor)
+    imprimir_lista(p->prox)
+
+func buscar(p, valor):
+    enquanto p != nulo:
+        retorna p se p->valor == valor
+        p = p->prox
+    retorna nulo
+
+func tamanho_lista(p):
+    retorna 0 se p == nulo
+    retorna 1 + tamanho_lista(p->prox)
+
+# ------------------------------------------------------------
+# 8. Ordenação por inserção de lista simplesmente encadeada
+#    Reorganiza os vínculos, sem trocar valores nem criar nós.
+# ------------------------------------------------------------
+
+func ordenar_lista(cabeca):
+    ordenada = nulo
+
+    enquanto cabeca != nulo:
+        atual = cabeca
+        cabeca = cabeca->prox
+        p = &ordenada
+
+        enquanto *p != nulo e (*p)->valor <= atual->valor:
+            p = &(*p)->prox
+
+        atual->prox = *p
+        *p = atual
+
+    retorna ordenada
+
+func demonstrar_lista():
+    lista = No(7, No(3, No(9, No(1, No(5)))))
+
+    imprima("Antes:")
+    imprimir_lista(lista)
+
+    lista = ordenar_lista(lista)
+    imprima("Depois:")
+    imprimir_lista(lista) # 1, 3, 5, 7, 9
+    afirme(tamanho_lista(lista) == 5)
+
+    resultado = buscar(lista, 7)
+    se resultado != nulo:
+        imprima(resultado->valor)
+
+# ------------------------------------------------------------
+# 9. Ordenação e busca em vetores
+# ------------------------------------------------------------
+
+func ordenar_vetor(v):
+    n = tamanho(v)
+    retorna se n < 2
+
+    para i em 0..(n - 2):
+        para j em 0..(n - i - 2):
+            se v[j] > v[j + 1]:
+                temp = v[j]
+                v[j] = v[j + 1]
+                v[j + 1] = temp
+
+func busca_binaria(v, valor):
+    inicio = 0
+    fim = tamanho(v) - 1
+
+    enquanto inicio <= fim:
+        meio = inicio + (fim - inicio) // 2
+        retorna meio se v[meio] == valor
+
+        se v[meio] < valor:
+            inicio = meio + 1
+        senao:
+            fim = meio - 1
+
+    retorna -1
+
+func demonstrar_ordenacao():
+    v = [7, 3, 9, 1, 5]
+    ordenar_vetor(v)
+    imprima(v) # [1, 3, 5, 7, 9]
+    afirme(busca_binaria(v, 7) == 3)
+    afirme(busca_binaria(v, 8) == -1)
+
+# ------------------------------------------------------------
+# 10. Árvore binária: ponteiros para campos e recursão
+# ------------------------------------------------------------
+
+func inserir_arvore(p, valor):
+    se *p == nulo:
+        *p = NoArvore(valor)
+        retorna
+
+    se valor < (*p)->valor:
+        inserir_arvore(&(*p)->esquerda, valor)
+    senao:
+        inserir_arvore(&(*p)->direita, valor)
+
+func em_ordem(p):
+    retorna se p == nulo
+    em_ordem(p->esquerda)
+    imprima(p->valor)
+    em_ordem(p->direita)
+
+func altura(p):
+    retorna 0 se p == nulo
+    esq = altura(p->esquerda)
+    dir = altura(p->direita)
+    retorna 1 + esq se esq > dir
+    retorna 1 + dir
+
+func demonstrar_arvore():
+    raiz = nulo
+    inserir_arvore(&raiz, 7)
+    afirme(raiz->esquerda == nulo)
+    afirme(raiz->direita == nulo)
+    inserir_arvore(&raiz, 3)
+    inserir_arvore(&raiz, 9)
+    inserir_arvore(&raiz, 1)
+    inserir_arvore(&raiz, 5)
+    em_ordem(raiz) # 1, 3, 5, 7, 9
+    afirme(altura(raiz) == 3)
+
+# ------------------------------------------------------------
+# 11. Programa principal
+# ------------------------------------------------------------
+
+demonstrar_basico()
+demonstrar_lacos()
+demonstrar_vetores()
+demonstrar_ponteiros()
+demonstrar_nos()
+imprima(fatorial(5)) # 120
+demonstrar_lista()
+demonstrar_ordenacao()
+demonstrar_arvore()
+
+#[[
+ ------------------------------------------------------------
+ 12. Regras de referência para o interpretador
+ ------------------------------------------------------------
+
+ - Todas as variáveis podem mudar de tipo, inclusive as anotadas.
+   Anotações de variáveis, campos, parâmetros e retornos documentam
+   a intenção; não impõem validação, conversão ou restrição de tipo.
+   A validade de uma operação depende dos valores reais em execução.
+   Ex.: desreferenciar um inteiro continua sendo um erro.
+   nulo é um valor válido, independentemente da anotação.
+ - Nomes de tipos em PascalCase: Num, Bool, String e tipos definidos
+   pelo usuário, como No e NoArvore. Literais verdadeiro, falso e nulo
+   continuam em minúsculas.
+ - Num reúne inteiros e reais, representados separadamente no runtime.
+   Num("42") é a conversão numérica explícita (não uma anotação).
+ - Vetores são dinâmicos, mutáveis e têm indexação iniciada em zero.
+   v = [1, 2, 3, 4] cria um vetor de quatro elementos; v = [] cria
+   um vetor vazio. Cada avaliação de um literal cria um novo vetor.
+   Não é necessário declarar tipo, tamanho ou capacidade; a memória
+   é administrada pelo interpretador. Elementos podem ter quaisquer
+   tipos, inclusive outros vetores, ponteiros e nulo.
+   v[0] acessa índice literal; v[i] avalia a variável i como índice;
+   v[i + 1] usa uma expressão. matriz[1][2] encadeia dois índices.
+   Colchetes são usados em literais e indexação. Índices precisam
+   ser inteiros. Leitura, escrita e obtenção de endereço exigem
+   0 <= i < tamanho(v); índices negativos ou fora do limite são erros.
+   A atribuição v[i] = valor substitui um elemento existente e não
+   amplia automaticamente o vetor.
+ - adicionar(v, valor) acrescenta um elemento ao final.
+   inserir(v, i, valor) insere antes do índice i, deslocando os
+   elementos seguintes; aceita 0 <= i <= tamanho(v), incluindo
+   inserção ao final. Ambas retornam nulo.
+   remover(v, i) retira e retorna o elemento no índice i, deslocando
+   os elementos seguintes; exige 0 <= i < tamanho(v).
+   As três operações modificam o próprio vetor. tamanho(v) devolve
+   seu número atual de elementos. A capacidade interna não faz parte
+   da interface pública da linguagem.
+ - Modelo de custo proposto para DSA: tamanho e indexação O(1);
+   adicionar ao final O(1) amortizado; inserir e remover por índice
+   O(n) no pior caso; busca por em O(n) no pior caso, considerando
+   comparações de custo constante. A construção de um literal de n
+   elementos custa O(n), além do custo de avaliar suas expressões.
+ - Matrizes são vetores de vetores. Cada linha pode ter tamanho
+   diferente e pode ser redimensionada independentemente das demais.
+   Linhas criadas por avaliações distintas de [] são objetos distintos.
+ - Um ponteiro obtido com &v[i] referencia a célula do elemento,
+   não o índice numérico. A célula mantém sua identidade durante
+   crescimento, inserções e deslocamentos de outros elementos.
+   Remover o elemento invalida os ponteiros à sua célula; tentar
+   desreferenciá-los resulta em erro, sem acessar memória física.
+   Substituir v[i] altera o valor da mesma célula.
+ - Em chamadas, argumentos são passados por valor. Ponteiros e
+   referências a vetores são copiados, não os objetos referenciados.
+ - Estrutura(...) cria uma instância e retorna um ponteiro.
+   Não há operador de alocação explícita: estruturas usam
+   construtores diretos e vetores usam literais com colchetes.
+   Argumentos posicionais seguem a ordem de declaração dos campos.
+   Campos omitidos recebem nulo, salvo valor padrão explícito.
+   A anotação prox: No é informativa e não impede nulo nem exige
+   a criação recursiva de outro nó. Campos só usam ->.
+ - &a->prox significa &(a->prox), e &v[i] significa &(v[i]).
+ - Comparação de ponteiros usa identidade, não igualdade de campos.
+ - e e ou avaliam da esquerda para a direita com curto-circuito;
+   nega é um operador unário com precedência inferior à de todas
+   as comparações (inclusive em) e superior à de e e ou.
+   nega a == b equivale a nega (a == b).
+   != continua sendo desigualdade.
+ - Atribuições dentro de funções são locais por padrão; blocos de
+   controle não criam escopos próprios para variáveis comuns.
+ - Intervalos inclusivos em ambos os extremos, com passo opcional
+   de valor padrão +1. A direção é determinada pelo sinal do passo,
+   nunca inferida dos limites. O passo deve ser um inteiro diferente
+   de zero; passo 0 é erro em execução.
+   Com passo positivo, itera enquanto o valor atual <= limite final;
+   com passo negativo, enquanto o valor atual >= limite final.
+   0..5 inclui 0 e 5; 5..0 é vazio; 5..0 passo -1 inclui 5 e 0.
+   Se os limites forem iguais, há uma única iteração com passo válido.
+   O limite final só é incluído se alcançado pelo passo. Não existe ..=.
+   Para vetores vazios, 0..(tamanho(v) - 1) resulta em 0..-1,
+   um intervalo vazio com o passo padrão, sem necessidade de guarda.
+ - Sem atribuição simultânea, aritmética de ponteiros, classes,
+   herança, concorrência, malloc/free ou acesso à memória física.
+
+ Precedência proposta, da maior para a menor:
+ 1. chamadas, [] (indexação), ->
+ 2. - unário, &, * unário (repetível: **p, ***p)
+ 3. *, /, //, %
+ 4. +, -
+ 5. ..
+ 6. <, <=, >, >=, em
+ 7. ==, !=
+ 8. nega
+ 9. e
+ 10. ou
+ 11. atribuições
+]]
