@@ -2,6 +2,7 @@
 #nowarn "62" "40" "25" "3391"
 open System
 open System.Globalization
+open System.Text
 open FSharp.Text.Lexing
 open Lae.Core.Diagnostics
 open Lae.Core.Tokens
@@ -24,6 +25,28 @@ let private spanOf (lexbuf: LexBuffer<char>) : SourceSpan =
 
 let private parseFloat (text: string) : float =
     Double.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture)
+
+let private classifyWord (word: string) (sp: SourceSpan) : RawToken =
+    match word with
+    | "func" -> RawToken.KwFunc sp
+    | "estrutura" -> RawToken.KwEstrutura sp
+    | "se" -> RawToken.KwSe sp
+    | "senao" -> RawToken.KwSenao sp
+    | "enquanto" -> RawToken.KwEnquanto sp
+    | "para" -> RawToken.KwPara sp
+    | "em" -> RawToken.KwEm sp
+    | "passo" -> RawToken.KwPasso sp
+    | "retorna" -> RawToken.KwRetorna sp
+    | "const" -> RawToken.KwConst sp
+    | "pare" -> RawToken.KwPare sp
+    | "continue" -> RawToken.KwContinue sp
+    | "verdadeiro" -> RawToken.Bool (true, sp)
+    | "falso" -> RawToken.Bool (false, sp)
+    | "nulo" -> RawToken.Null sp
+    | "e" -> RawToken.KwE sp
+    | "ou" -> RawToken.KwOu sp
+    | "nega" -> RawToken.KwNega sp
+    | _ -> RawToken.Ident (word, sp)
 }
 
 let digit = ['0'-'9']
@@ -40,15 +63,44 @@ rule tokenize = parse
             DiagnosticCodes.TabIndentation
             "Tabulação ('\\t') não é permitida na indentação ou espaçamento de código lae."
             sp
-            (Some "Substitua tabulações por espaços.")
+            (Some "Substitua tabulações por espaços consistentes (por exemplo, 4 espaços por nível).")
     )
 }
+| "#[["                { blockComment 1 (spanOf lexbuf) lexbuf }
+| '#'                  { lineComment lexbuf }
 | newline              { let sp = spanOf lexbuf in advanceLine lexbuf; RawToken.Newline sp }
+| '"'                  { stringLiteral (StringBuilder()) (spanOf lexbuf) lexbuf }
 | digit+ '.' digit+    { RawToken.Num (parseFloat (lexeme lexbuf), spanOf lexbuf) }
 | digit+               { RawToken.Num (parseFloat (lexeme lexbuf), spanOf lexbuf) }
+| "//="                { RawToken.SlashSlashEq (spanOf lexbuf) }
+| "//"                 { RawToken.SlashSlash (spanOf lexbuf) }
+| ".."                 { RawToken.DotDot (spanOf lexbuf) }
+| "->"                 { RawToken.Arrow (spanOf lexbuf) }
+| "=="                 { RawToken.EqEq (spanOf lexbuf) }
+| "!="                 { RawToken.BangEq (spanOf lexbuf) }
+| "<="                 { RawToken.LtEq (spanOf lexbuf) }
+| ">="                 { RawToken.GtEq (spanOf lexbuf) }
+| "+="                 { RawToken.PlusEq (spanOf lexbuf) }
+| "-="                 { RawToken.MinusEq (spanOf lexbuf) }
+| "*="                 { RawToken.StarEq (spanOf lexbuf) }
+| "/="                 { RawToken.SlashEq (spanOf lexbuf) }
+| "%="                 { RawToken.PercentEq (spanOf lexbuf) }
 | '+'                  { RawToken.Plus (spanOf lexbuf) }
+| '-'                  { RawToken.Minus (spanOf lexbuf) }
+| '*'                  { RawToken.Star (spanOf lexbuf) }
+| '/'                  { RawToken.Slash (spanOf lexbuf) }
+| '%'                  { RawToken.Percent (spanOf lexbuf) }
+| '&'                  { RawToken.Amp (spanOf lexbuf) }
 | '='                  { RawToken.Eq (spanOf lexbuf) }
-| identStart identCont* { RawToken.Ident (lexeme lexbuf, spanOf lexbuf) }
+| '<'                  { RawToken.Lt (spanOf lexbuf) }
+| '>'                  { RawToken.Gt (spanOf lexbuf) }
+| '('                  { RawToken.LParen (spanOf lexbuf) }
+| ')'                  { RawToken.RParen (spanOf lexbuf) }
+| '['                  { RawToken.LBracket (spanOf lexbuf) }
+| ']'                  { RawToken.RBracket (spanOf lexbuf) }
+| ','                  { RawToken.Comma (spanOf lexbuf) }
+| ':'                  { RawToken.Colon (spanOf lexbuf) }
+| identStart identCont* { classifyWord (lexeme lexbuf) (spanOf lexbuf) }
 | eof                  { RawToken.Eof (spanOf lexbuf) }
 | _                    {
     let ch = lexeme lexbuf
@@ -60,4 +112,83 @@ rule tokenize = parse
             sp
             (Some "Remova ou substitua o caractere inválido.")
     )
+}
+
+and lineComment = parse
+| [^ '\r' '\n']+       { lineComment lexbuf }
+| newline              { let sp = spanOf lexbuf in advanceLine lexbuf; RawToken.Newline sp }
+| eof                  { RawToken.Eof (spanOf lexbuf) }
+
+and blockComment depth startSpan = parse
+| "#[["                { blockComment (depth + 1) startSpan lexbuf }
+| "]]"                 {
+    if depth <= 1 then
+        tokenize lexbuf
+    else
+        blockComment (depth - 1) startSpan lexbuf
+}
+| newline              { advanceLine lexbuf; blockComment depth startSpan lexbuf }
+| eof                  {
+    RawToken.LexError (
+        Diagnostic.lexical
+            DiagnosticCodes.UnclosedBlockComment
+            "Comentário de bloco '#[[' não foi fechado antes do fim do arquivo."
+            startSpan
+            (Some "Feche cada '#[[' correspondente com ']]'.")
+    )
+}
+| _                    { blockComment depth startSpan lexbuf }
+
+and stringLiteral buf startSpan = parse
+| '"'                  {
+    let fullSpan = SourceSpan.combine startSpan (spanOf lexbuf)
+    RawToken.String (buf.ToString(), fullSpan)
+}
+| "\\n"                { ignore (buf.Append('\n')); stringLiteral buf startSpan lexbuf }
+| "\\t"                { ignore (buf.Append('\t')); stringLiteral buf startSpan lexbuf }
+| "\\r"                { ignore (buf.Append('\r')); stringLiteral buf startSpan lexbuf }
+| "\\\""               { ignore (buf.Append("\"")); stringLiteral buf startSpan lexbuf }
+| "\\\\"               { ignore (buf.Append('\\')); stringLiteral buf startSpan lexbuf }
+| '\\' [^ '\r' '\n']   {
+    let esc = lexeme lexbuf
+    let sp = spanOf lexbuf
+    RawToken.LexError (
+        Diagnostic.lexical
+            DiagnosticCodes.UnknownEscapeSequence
+            (sprintf "Sequência de escape desconhecida '%s' em string." esc)
+            sp
+            (Some "Use apenas escapes válidos: \\n, \\t, \\r, \\\" ou \\\\.")
+    )
+}
+| '\\'                 {
+    RawToken.LexError (
+        Diagnostic.lexical
+            DiagnosticCodes.UnclosedString
+            "String não foi fechada antes do fim da linha ou arquivo."
+            startSpan
+            (Some "Feche a string com aspas duplas ('\"') na mesma linha.")
+    )
+}
+| newline              {
+    advanceLine lexbuf
+    RawToken.LexError (
+        Diagnostic.lexical
+            DiagnosticCodes.UnclosedString
+            "String não foi fechada antes da quebra de linha."
+            startSpan
+            (Some "Feche a string com aspas duplas ('\"') na mesma linha.")
+    )
+}
+| eof                  {
+    RawToken.LexError (
+        Diagnostic.lexical
+            DiagnosticCodes.UnclosedString
+            "String não foi fechada antes do fim do arquivo."
+            startSpan
+            (Some "Feche a string com aspas duplas ('\"').")
+    )
+}
+| [^ '"' '\\' '\r' '\n']+ {
+    ignore (buf.Append(lexeme lexbuf))
+    stringLiteral buf startSpan lexbuf
 }

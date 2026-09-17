@@ -61,14 +61,43 @@ module Lexer =
         | RawToken.Newline sp -> Ok { Kind = TokenKind.Newline; Span = sp }
         | RawToken.Eof sp -> Ok { Kind = TokenKind.Eof; Span = sp }
 
-    /// Tokenizes lae source fail-fast (D-15), returning the first lexical Diagnostic on error.
+    /// Tokenizes lae source fail-fast (D-15) with Python-style offside-rule indentation,
+    /// bracket-depth newline suppression, blank/comment line skipping, and EOF dedents.
     let tokenize (source: string) : Result<Token list, Diagnostic> =
-        let lexbuf = LexBuffer<char>.FromString source
+        let safeSource = if isNull source then "" else source
+        let lexbuf = LexBuffer<char>.FromString safeSource
         lexbuf.EndPos <- Position.FirstLine ""
         let acc = ResizeArray<Token>()
+        let mutable indentStack = [ 0 ]
+        let mutable bracketDepth = 0
+        let mutable atLineStart = true
+        let mutable lastWasContent = false
         let mutable firstError: Diagnostic option = None
         let mutable doneLexing = false
-        let mutable lastWasContent = false
+
+        let processIndent (tok: Token) =
+            let indent = max 0 (tok.Span.StartCol - 1)
+            let current = List.head indentStack
+            if indent > current then
+                indentStack <- indent :: indentStack
+                acc.Add({ Kind = TokenKind.Indent; Span = tok.Span })
+            elif indent < current then
+                let mutable stack = indentStack
+                while (match stack with h :: _ -> h > indent | [] -> false) do
+                    stack <- List.tail stack
+                    acc.Add({ Kind = TokenKind.Dedent; Span = tok.Span })
+                match stack with
+                | h :: _ when h = indent ->
+                    indentStack <- stack
+                | _ ->
+                    firstError <-
+                        Some (
+                            Diagnostic.lexical
+                                DiagnosticCodes.InconsistentDedent
+                                (sprintf "Indentação inconsistente na coluna %d: não corresponde a nenhum bloco aberto." tok.Span.StartCol)
+                                tok.Span
+                                (Some "Alinhe esta linha exatamente com um nível de indentação anterior.")
+                        )
 
         while not doneLexing && firstError.IsNone do
             let raw = RawLexer.tokenize lexbuf
@@ -80,15 +109,42 @@ module Lexer =
                 | TokenKind.Eof ->
                     if lastWasContent then
                         acc.Add({ Kind = TokenKind.Newline; Span = tok.Span })
+                        lastWasContent <- false
+                    while indentStack.Length > 1 do
+                        indentStack <- List.tail indentStack
+                        acc.Add({ Kind = TokenKind.Dedent; Span = tok.Span })
                     acc.Add(tok)
                     doneLexing <- true
+
                 | TokenKind.Newline ->
-                    if lastWasContent then
+                    if bracketDepth > 0 then
+                        // Implicit line continuation inside (...) or [...]
+                        ()
+                    elif atLineStart then
+                        // Blank line or comment-only line: skip without touching indentStack
+                        ()
+                    else
                         acc.Add(tok)
                         lastWasContent <- false
+                        atLineStart <- true
+
                 | _ ->
-                    acc.Add(tok)
-                    lastWasContent <- true
+                    if atLineStart && bracketDepth = 0 then
+                        processIndent tok
+                        atLineStart <- false
+
+                    if firstError.IsNone then
+                        match tok.Kind with
+                        | TokenKind.LParen
+                        | TokenKind.LBracket ->
+                            bracketDepth <- bracketDepth + 1
+                        | TokenKind.RParen
+                        | TokenKind.RBracket ->
+                            bracketDepth <- max 0 (bracketDepth - 1)
+                        | _ -> ()
+
+                        acc.Add(tok)
+                        lastWasContent <- true
 
         match firstError with
         | Some diag -> Error diag
