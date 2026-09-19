@@ -52,7 +52,7 @@ let private classifyWord (word: string) (sp: SourceSpan) : RawToken =
 let digit = ['0'-'9']
 let identStart = '_' | '\Lu' | '\Ll' | '\Lt' | '\Lm' | '\Lo' | '\Nl'
 let identCont = identStart | '\Nd'
-let newline = '\r'? '\n'
+let newline = "\r\n" | '\n' | '\r'
 
 rule tokenize = parse
 | ' '+                 { tokenize lexbuf }

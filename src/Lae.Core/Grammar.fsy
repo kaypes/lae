@@ -25,43 +25,203 @@ let parse_error_rich =
 %start program
 
 %token <float> NUM
+%token <string> STRING
 %token <string> IDENT
-%token PLUS EQ
+%token <bool> BOOL
+%token NULL
+
+%token KW_FUNC KW_ESTRUTURA KW_SE KW_SENAO KW_ENQUANTO KW_PARA KW_EM KW_PASSO
+%token KW_RETORNA KW_CONST KW_PARE KW_CONTINUE KW_E KW_OU KW_NEGA
+
+%token PLUS MINUS STAR SLASH SLASHSLASH PERCENT DOTDOT ARROW AMP
+%token EQ EQEQ BANGEQ LT LTEQ GT GTEQ
+%token PLUSEQ MINUSEQ STAREQ SLASHEQ SLASHSLASHEQ PERCENTEQ
+%token LPAREN RPAREN LBRACKET RBRACKET COMMA COLON
 %token NEWLINE INDENT DEDENT EOF
 
 %type <Lae.Core.Ast.Program> program
-%type <Lae.Core.Ast.Stmt list> stmts
+%type <Lae.Core.Ast.Stmt list> stmt_list
+%type <Lae.Core.Ast.Stmt list> stmt_list_nonempty
 %type <Lae.Core.Ast.Stmt> stmt
-%type <Lae.Core.Ast.Expr> expr
-%type <Lae.Core.Ast.Expr> primary
+%type <Lae.Core.Ast.Stmt list> block
+%type <(Lae.Core.Ast.Expr * Lae.Core.Ast.Stmt list * Lae.Core.Diagnostics.SourceSpan) list * Lae.Core.Ast.Stmt list option> else_tail
+%type <Lae.Core.Ast.AssignOp> assign_op
+%type <string list> param_list_opt
+%type <string list> param_list
+%type <Lae.Core.Ast.CallArg list> arg_list_opt
+%type <Lae.Core.Ast.CallArg list> arg_list
+%type <Lae.Core.Ast.CallArg> call_arg
+%type <Lae.Core.Ast.Expr list> expr_list_opt
+%type <Lae.Core.Ast.Expr list> expr_list
+%type <Lae.Core.Ast.Expr> or_expr
+%type <Lae.Core.Ast.Expr> and_expr
+%type <Lae.Core.Ast.Expr> not_expr
+%type <Lae.Core.Ast.Expr> eq_expr
+%type <Lae.Core.Ast.Expr> rel_expr
+%type <Lae.Core.Ast.Expr> range_expr
+%type <Lae.Core.Ast.Expr> add_expr
+%type <Lae.Core.Ast.Expr> mul_expr
+%type <Lae.Core.Ast.Expr> unary_expr
+%type <Lae.Core.Ast.Expr> postfix_expr
+%type <Lae.Core.Ast.Expr> primary_expr
 
 %%
 
 program:
-    | stmts EOF { { Statements = List.rev $1 } }
+    | stmt_list EOF { { Statements = List.rev $1 } }
 
-stmts:
+stmt_list:
     | /* empty */ { [] }
-    | stmts stmt { $2 :: $1 }
+    | stmt_list stmt { $2 :: $1 }
+
+stmt_list_nonempty:
+    | stmt { [ $1 ] }
+    | stmt_list_nonempty stmt { $2 :: $1 }
+
+block:
+    | NEWLINE INDENT stmt_list_nonempty DEDENT { List.rev $3 }
 
 stmt:
-    | IDENT EQ expr NEWLINE {
-        let targetSpan = spanFromRange (parseState.InputRange(1))
-        let fullSpan = spanFromRange parseState.ResultRange
-        SAssign (EVar ($1, targetSpan), AssignOp.Assign, $3, fullSpan)
+    | or_expr assign_op or_expr NEWLINE {
+        SAssign ($1, $2, $3, spanFromRange parseState.ResultRange)
       }
-    | expr NEWLINE {
-        let fullSpan = spanFromRange parseState.ResultRange
-        SExpr ($1, fullSpan)
+    | KW_CONST IDENT EQ or_expr NEWLINE {
+        SConst ($2, $4, spanFromRange parseState.ResultRange)
+      }
+    | KW_RETORNA NEWLINE {
+        SReturn (None, spanFromRange parseState.ResultRange)
+      }
+    | KW_RETORNA or_expr NEWLINE {
+        SReturn (Some $2, spanFromRange parseState.ResultRange)
+      }
+    | KW_SE or_expr COLON block else_tail {
+        let headSpan = SourceSpan.combine (spanFromRange (parseState.InputRange(1))) (spanFromRange (parseState.InputRange(3)))
+        let (elifBranches, elseBranch) = $5
+        SIf (($2, $4, headSpan) :: elifBranches, elseBranch, spanFromRange parseState.ResultRange)
+      }
+    | KW_FUNC IDENT LPAREN param_list_opt RPAREN COLON block {
+        SFuncDecl ($2, $4, $7, spanFromRange parseState.ResultRange)
+      }
+    | or_expr NEWLINE {
+        SExpr ($1, spanFromRange parseState.ResultRange)
       }
 
-expr:
-    | expr PLUS primary {
-        let fullSpan = spanFromRange parseState.ResultRange
-        EBinOp (BinOp.Add, $1, $3, fullSpan)
+else_tail:
+    | /* empty */ { ([], None) }
+    | KW_SENAO KW_SE or_expr COLON block else_tail {
+        let branchSpan = SourceSpan.combine (spanFromRange (parseState.InputRange(1))) (spanFromRange (parseState.InputRange(4)))
+        let (restElif, elseBranch) = $6
+        (($3, $5, branchSpan) :: restElif, elseBranch)
       }
-    | primary { $1 }
+    | KW_SENAO COLON block {
+        ([], Some $3)
+      }
 
-primary:
+assign_op:
+    | EQ { AssignOp.Assign }
+    | PLUSEQ { AssignOp.AddAssign }
+    | MINUSEQ { AssignOp.SubAssign }
+    | STAREQ { AssignOp.MulAssign }
+    | SLASHEQ { AssignOp.DivAssign }
+    | SLASHSLASHEQ { AssignOp.FloorDivAssign }
+    | PERCENTEQ { AssignOp.ModAssign }
+
+param_list_opt:
+    | /* empty */ { [] }
+    | param_list { List.rev $1 }
+
+param_list:
+    | IDENT { [ $1 ] }
+    | param_list COMMA IDENT { $3 :: $1 }
+
+arg_list_opt:
+    | /* empty */ { [] }
+    | arg_list { List.rev $1 }
+
+arg_list:
+    | call_arg { [ $1 ] }
+    | arg_list COMMA call_arg { $3 :: $1 }
+
+call_arg:
+    | IDENT EQ or_expr { Named ($1, $3, spanFromRange parseState.ResultRange) }
+    | or_expr { Positional $1 }
+
+expr_list_opt:
+    | /* empty */ { [] }
+    | expr_list { List.rev $1 }
+
+expr_list:
+    | or_expr { [ $1 ] }
+    | expr_list COMMA or_expr { $3 :: $1 }
+
+/* Level 10: logical or */
+or_expr:
+    | or_expr KW_OU and_expr { EBinOp (BinOp.Or, $1, $3, spanFromRange parseState.ResultRange) }
+    | and_expr { $1 }
+
+/* Level 9: logical and */
+and_expr:
+    | and_expr KW_E not_expr { EBinOp (BinOp.And, $1, $3, spanFromRange parseState.ResultRange) }
+    | not_expr { $1 }
+
+/* Level 8: logical not (strictly below comparisons and 'em') */
+not_expr:
+    | KW_NEGA not_expr { EUnary (UnaryOp.Not, $2, spanFromRange parseState.ResultRange) }
+    | eq_expr { $1 }
+
+/* Level 7: equality */
+eq_expr:
+    | eq_expr EQEQ rel_expr { EBinOp (BinOp.Eq, $1, $3, spanFromRange parseState.ResultRange) }
+    | eq_expr BANGEQ rel_expr { EBinOp (BinOp.NotEq, $1, $3, spanFromRange parseState.ResultRange) }
+    | rel_expr { $1 }
+
+/* Level 6: relational and membership */
+rel_expr:
+    | rel_expr LT range_expr { EBinOp (BinOp.Lt, $1, $3, spanFromRange parseState.ResultRange) }
+    | rel_expr LTEQ range_expr { EBinOp (BinOp.LtEq, $1, $3, spanFromRange parseState.ResultRange) }
+    | rel_expr GT range_expr { EBinOp (BinOp.Gt, $1, $3, spanFromRange parseState.ResultRange) }
+    | rel_expr GTEQ range_expr { EBinOp (BinOp.GtEq, $1, $3, spanFromRange parseState.ResultRange) }
+    | rel_expr KW_EM range_expr { EBinOp (BinOp.In, $1, $3, spanFromRange parseState.ResultRange) }
+    | range_expr { $1 }
+
+/* Level 5: range (non-associative) */
+range_expr:
+    | add_expr DOTDOT add_expr { ERange ($1, $3, spanFromRange parseState.ResultRange) }
+    | add_expr { $1 }
+
+/* Level 4: additive */
+add_expr:
+    | add_expr PLUS mul_expr { EBinOp (BinOp.Add, $1, $3, spanFromRange parseState.ResultRange) }
+    | add_expr MINUS mul_expr { EBinOp (BinOp.Sub, $1, $3, spanFromRange parseState.ResultRange) }
+    | mul_expr { $1 }
+
+/* Level 3: multiplicative */
+mul_expr:
+    | mul_expr STAR unary_expr { EBinOp (BinOp.Mul, $1, $3, spanFromRange parseState.ResultRange) }
+    | mul_expr SLASH unary_expr { EBinOp (BinOp.Div, $1, $3, spanFromRange parseState.ResultRange) }
+    | mul_expr SLASHSLASH unary_expr { EBinOp (BinOp.FloorDiv, $1, $3, spanFromRange parseState.ResultRange) }
+    | mul_expr PERCENT unary_expr { EBinOp (BinOp.Mod, $1, $3, spanFromRange parseState.ResultRange) }
+    | unary_expr { $1 }
+
+/* Level 2: unary (-, *, & — right-recursive/repeatable, strictly below postfix) */
+unary_expr:
+    | MINUS unary_expr { EUnary (UnaryOp.Neg, $2, spanFromRange parseState.ResultRange) }
+    | STAR unary_expr { EUnary (UnaryOp.Deref, $2, spanFromRange parseState.ResultRange) }
+    | AMP unary_expr { EUnary (UnaryOp.AddrOf, $2, spanFromRange parseState.ResultRange) }
+    | postfix_expr { $1 }
+
+/* Level 1: postfix (calls, indexing, field access via ->) */
+postfix_expr:
+    | postfix_expr LPAREN arg_list_opt RPAREN { ECall ($1, $3, spanFromRange parseState.ResultRange) }
+    | postfix_expr LBRACKET or_expr RBRACKET { EIndex ($1, $3, spanFromRange parseState.ResultRange) }
+    | postfix_expr ARROW IDENT { EFieldAccess ($1, $3, spanFromRange parseState.ResultRange) }
+    | primary_expr { $1 }
+
+primary_expr:
     | NUM { ENum ($1, spanFromRange parseState.ResultRange) }
+    | STRING { EString ($1, spanFromRange parseState.ResultRange) }
+    | BOOL { EBool ($1, spanFromRange parseState.ResultRange) }
+    | NULL { ENull (spanFromRange parseState.ResultRange) }
     | IDENT { EVar ($1, spanFromRange parseState.ResultRange) }
+    | LPAREN or_expr RPAREN { $2 }
+    | LBRACKET expr_list_opt RBRACKET { EVectorLiteral ($2, spanFromRange parseState.ResultRange) }
