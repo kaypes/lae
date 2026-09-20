@@ -22,5 +22,6 @@
     <Compile Include="$(FsYaccOutputFolder)Syntax.fsi" />
     <Compile Include="$(FsYaccOutputFolder)Syntax.fs" />
     <Compile Include="Parser.fs" />
+    <Compile Include="Memory.fs" />
   </ItemGroup>
 </Project>
