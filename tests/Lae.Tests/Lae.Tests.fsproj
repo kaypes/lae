@@ -21,6 +21,7 @@
     <Compile Include="DiagnosticsTests.fs" />
     <Compile Include="LexerTests.fs" />
     <Compile Include="ParserTests.fs" />
+    <Compile Include="MemoryTests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
 </Project>
