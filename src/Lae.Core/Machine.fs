@@ -50,17 +50,33 @@ module Machine =
           Locals: Dictionary<string, CellId>
           CallSpan: SourceSpan }
 
+    type FunctionDef =
+        { Name: string
+          Parameters: string list
+          Body: Stmt list
+          Span: SourceSpan }
+
     type KontFrame =
         | KSeq of Stmt list
         | KAssign of name: string * op: AssignOp * span: SourceSpan
+        | KConst of name: string * span: SourceSpan
         | KDropExpr of span: SourceSpan
+        | KUnary of op: UnaryOp * span: SourceSpan
         | KBinOpRight of op: BinOp * right: Expr * span: SourceSpan
         | KBinOpEval of op: BinOp * leftVal: Value * span: SourceSpan
+        | KAndRhs of rhs: Expr * span: SourceSpan
+        | KOrRhs of rhs: Expr * span: SourceSpan
+        | KBoolCheck of opName: string * span: SourceSpan
+        | KIfCond of body: Stmt list * remainingBranches: (Expr * Stmt list * SourceSpan) list * elseBranch: Stmt list option * span: SourceSpan
+        | KCallArgs of calleeName: string * evaluatedRev: Value list * remaining: Expr list * span: SourceSpan
+        | KReturnVal of span: SourceSpan
+        | KReturnFrame of functionName: string * frameId: FrameId * callSpan: SourceSpan
 
     type MachineState =
         { mutable Control: Control
           mutable CallStack: CallFrame list
           mutable Kont: KontFrame list
+          Functions: Dictionary<string, FunctionDef>
           Memory: CellStore
           mutable Metrics: CostMetrics
           Limits: ExecutionLimits
@@ -77,10 +93,12 @@ module Machine =
         match control with
         | CStmt s -> Stmt.span s
         | CBlock (s :: _) -> Stmt.span s
+        | CVal _ -> fallback
         | _ ->
             kont
             |> List.tryPick (function
                 | KSeq (s :: _) -> Some (Stmt.span s)
+                | KReturnFrame (_, _, callSpan) -> Some callSpan
                 | _ -> None)
             |> Option.defaultValue fallback
 
@@ -96,28 +114,45 @@ module Machine =
                 | true, cid -> Some cid
                 | false, _ -> None
 
-    let private evalBinOp (op: BinOp) (left: Value) (right: Value) (span: SourceSpan) : Result<Value, Diagnostic> =
-        match op, left, right with
-        | BinOp.Add, VNum a, VNum b ->
-            Ok (VNum (normalizeZero (a + b)))
-        | BinOp.Add, VString a, VString b ->
-            Ok (VString (a + b))
-        | BinOp.Add, _, _ ->
-            Error (
-                Diagnostic.runtime
-                    DiagnosticCodes.TypeError
-                    "O operador '+' exige dois números ou duas strings."
-                    span
-                    (Some "Não é permitido somar tipos incompatíveis (ex.: String com Num).")
-            )
-        | _ ->
-            Error (
-                Diagnostic.runtime
-                    DiagnosticCodes.UnsupportedOperation
-                    "Operação binária ainda não implementada nesta etapa."
-                    span
-                    None
-            )
+    let private compoundToBinOp (op: AssignOp) : BinOp option =
+        match op with
+        | AssignOp.Assign -> None
+        | AssignOp.AddAssign -> Some BinOp.Add
+        | AssignOp.SubAssign -> Some BinOp.Sub
+        | AssignOp.MulAssign -> Some BinOp.Mul
+        | AssignOp.DivAssign -> Some BinOp.Div
+        | AssignOp.FloorDivAssign -> Some BinOp.FloorDiv
+        | AssignOp.ModAssign -> Some BinOp.Mod
+
+    let private isComparisonOp (op: BinOp) : bool =
+        match op with
+        | BinOp.Eq
+        | BinOp.NotEq
+        | BinOp.Lt
+        | BinOp.LtEq
+        | BinOp.Gt
+        | BinOp.GtEq -> true
+        | _ -> false
+
+    let private extractPositionalArgs (args: CallArg list) (span: SourceSpan) : Result<Expr list, Diagnostic> =
+        let acc = ResizeArray<Expr>()
+        let mutable err: Diagnostic option = None
+        for a in args do
+            if err.IsNone then
+                match a with
+                | Positional e -> acc.Add(e)
+                | Named (_, _, sp) ->
+                    err <-
+                        Some (
+                            Diagnostic.runtime
+                                DiagnosticCodes.UnsupportedOperation
+                                "Argumentos nomeados serão habilitados na fase de estruturas e chamadas completas."
+                                sp
+                                None
+                        )
+        match err with
+        | Some d -> Error d
+        | None -> Ok (List.ofSeq acc)
 
     /// Creates initial CEK machine state positioned before the first statement (Snapshot 0).
     let create (program: Program) (builtins: BuiltinContext) (limits: ExecutionLimits) : MachineState =
@@ -135,6 +170,7 @@ module Machine =
         { Control = CBlock program.Statements
           CallStack = [ globalFrame ]
           Kont = []
+          Functions = Dictionary<string, FunctionDef>()
           Memory = CellStore()
           Metrics = CostMetrics.empty
           Limits = limits
@@ -147,7 +183,8 @@ module Machine =
           CurrentSpan = initialSpan
           NextFrameId = 1 }
 
-    /// Advances the iterative CEK machine by one macro-step (statement boundary per D-09).
+    /// Advances the pure iterative CEK machine by one macro-step (statement or function entry/return per D-09).
+    /// Zero .NET call-stack recursion, zero OS threads.
     let step (state: MachineState) : StepOutcome =
         match state.Status with
         | Completed ->
@@ -160,149 +197,473 @@ module Machine =
             let mutable boundaryReached = false
             let mutable fault: Diagnostic option = None
 
-            while not boundaryReached && fault.IsNone do
-                match state.Control with
-                | CHalted ->
-                    state.Status <- Completed
-                    events.Add(ExecutionEvent.Completed state.StepCount)
-                    boundaryReached <- true
+            let popReturnFrame (retVal: Value) (retSpan: SourceSpan) =
+                // Unwind continuation frames iteratively until KReturnFrame
+                let mutable foundReturn: (string * FrameId * SourceSpan) option = None
+                let mutable remainingKont = state.Kont
+                while foundReturn.IsNone && not (List.isEmpty remainingKont) do
+                    match remainingKont with
+                    | KReturnFrame (fnName, frameId, callSpan) :: tail ->
+                        foundReturn <- Some (fnName, frameId, callSpan)
+                        remainingKont <- tail
+                    | _ :: tail ->
+                        remainingKont <- tail
+                    | [] -> ()
 
-                | CBlock [] ->
-                    match state.Kont with
-                    | KSeq rest :: tail ->
-                        state.Kont <- tail
-                        state.Control <- CBlock rest
-                    | [] ->
-                        state.Control <- CHalted
-                    | _ ->
-                        state.Control <- CHalted
-
-                | CBlock (stmt :: rest) ->
-                    if not (List.isEmpty rest) then
-                        state.Kont <- KSeq rest :: state.Kont
-                    state.CurrentSpan <- Stmt.span stmt
-                    state.Control <- CStmt stmt
-
-                | CStmt stmt ->
-                    let sp = Stmt.span stmt
-                    state.CurrentSpan <- sp
-                    match stmt with
-                    | SAssign (EVar (name, _), op, valueExpr, assignSpan) ->
-                        state.Kont <- KAssign (name, op, assignSpan) :: state.Kont
-                        state.Control <- CExpr valueExpr
-                    | SExpr (expr, exprSpan) ->
-                        state.Kont <- KDropExpr exprSpan :: state.Kont
-                        state.Control <- CExpr expr
-                    | _ ->
-                        let diag =
+                match foundReturn with
+                | None ->
+                    fault <-
+                        Some (
                             Diagnostic.runtime
                                 DiagnosticCodes.UnsupportedOperation
-                                "Instrução ainda não implementada nesta etapa."
-                                sp
-                                None
-                        fault <- Some diag
+                                "'retorna' só pode ser usado dentro de uma função."
+                                retSpan
+                                (Some "Mova a instrução 'retorna' para dentro de um bloco 'func'.")
+                        )
+                | Some (fnName, frameId, callSpan) ->
+                    state.Kont <- remainingKont
+                    match state.CallStack with
+                    | _ :: callerStack when not (List.isEmpty callerStack) ->
+                        state.CallStack <- callerStack
+                    | _ -> ()
+                    let invalidatedIds = state.Memory.InvalidateFrame(frameId)
+                    for cid in invalidatedIds do
+                        events.Add(CellInvalidated cid)
+                    state.StepCount <- state.StepCount + 1
+                    state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                    events.Add(CallExited (fnName, frameId, retVal, retSpan))
+                    events.Add(StepCompleted (state.StepCount, retSpan))
+                    state.Control <- CVal retVal
+                    state.CurrentSpan <- nextStmtSpan state.Control state.Kont callSpan
+                    boundaryReached <- true
 
-                | CExpr expr ->
-                    match expr with
-                    | ENum (v, _) ->
-                        state.Control <- CVal (VNum (normalizeZero v))
-                    | EBool (b, _) ->
-                        state.Control <- CVal (VBool b)
-                    | EString (s, _) ->
-                        state.Control <- CVal (VString s)
-                    | ENull _ ->
-                        state.Control <- CVal VNull
-                    | EVar (name, sp) ->
-                        match lookupVar state.CallStack name with
-                        | None ->
-                            fault <-
-                                Some (
-                                    Diagnostic.runtime
-                                        DiagnosticCodes.UndefinedVariable
-                                        (sprintf "Variável '%s' não foi definida." name)
-                                        sp
-                                        (Some (sprintf "Atribua um valor a '%s' antes de usá-la." name))
-                                )
-                        | Some cid ->
-                            match state.Memory.Read(cid, sp) with
-                            | Ok v -> state.Control <- CVal v
-                            | Error diag -> fault <- Some diag
-                    | EBinOp (op, lhs, rhs, sp) ->
-                        state.Kont <- KBinOpRight (op, rhs, sp) :: state.Kont
-                        state.Control <- CExpr lhs
-                    | other ->
+            let invokeCallee (calleeName: string) (argVals: Value list) (callSpan: SourceSpan) =
+                if calleeName = "imprima" then
+                    let line = evalImprima argVals state.Builtins
+                    state.Output.Add(line)
+                    events.Add(OutputWritten (line, callSpan))
+                    state.Control <- CVal VNull
+                else
+                    match state.Functions.TryGetValue(calleeName) with
+                    | false, _ ->
                         fault <-
                             Some (
                                 Diagnostic.runtime
-                                    DiagnosticCodes.UnsupportedOperation
-                                    "Expressão ainda não implementada nesta etapa."
-                                    (Expr.span other)
-                                    None
+                                    DiagnosticCodes.UndefinedVariable
+                                    (sprintf "Função '%s' não foi definida." calleeName)
+                                    callSpan
+                                    (Some (sprintf "Declare 'func %s(...):' antes de chamá-la." calleeName))
                             )
+                    | true, fnDef ->
+                        if argVals.Length <> fnDef.Parameters.Length then
+                            fault <-
+                                Some (
+                                    Diagnostic.runtime
+                                        DiagnosticCodes.TypeError
+                                        (sprintf "Função '%s' espera %d argumento(s), mas recebeu %d." calleeName fnDef.Parameters.Length argVals.Length)
+                                        callSpan
+                                        (Some "Verifique a quantidade de argumentos passados na chamada.")
+                                )
+                        else
+                            let depthExceeded =
+                                match state.Limits.MaxCallDepth with
+                                | Some maxDepth -> state.CallStack.Length >= maxDepth
+                                | None -> false
+                            if depthExceeded then
+                                fault <-
+                                    Some (
+                                        Diagnostic.runtime
+                                            DiagnosticCodes.UnsupportedOperation
+                                            "Profundidade máxima de chamadas excedida."
+                                            callSpan
+                                            (Some "Verifique se há recursão infinita na função.")
+                                    )
+                            else
+                                let frameId = FrameId state.NextFrameId
+                                state.NextFrameId <- state.NextFrameId + 1
+                                let locals = Dictionary<string, CellId>()
+                                List.iter2
+                                    (fun paramName argVal ->
+                                        let origin = LocalVar (frameId, paramName)
+                                        let cell = state.Memory.Allocate(argVal, false, origin, StackFrame frameId)
+                                        locals[paramName] <- cell.Id
+                                        events.Add(CellAllocated (cell.Id, origin, argVal))
+                                        state.Metrics <- { state.Metrics with Allocations = state.Metrics.Allocations + 1L })
+                                    fnDef.Parameters
+                                    argVals
+                                let newFrame =
+                                    { Id = frameId
+                                      Name = calleeName
+                                      Locals = locals
+                                      CallSpan = callSpan }
+                                state.CallStack <- newFrame :: state.CallStack
+                                state.Kont <- KReturnFrame (calleeName, frameId, callSpan) :: state.Kont
+                                state.Control <- CBlock fnDef.Body
+                                state.StepCount <- state.StepCount + 1
+                                state.Metrics <- { state.Metrics with Calls = state.Metrics.Calls + 1L; Steps = state.Metrics.Steps + 1L }
+                                state.CurrentSpan <- nextStmtSpan state.Control state.Kont fnDef.Span
+                                events.Add(CallEntered (calleeName, frameId, callSpan))
+                                events.Add(StepCompleted (state.StepCount, callSpan))
+                                boundaryReached <- true
 
-                | CVal value ->
-                    match state.Kont with
-                    | [] ->
-                        state.Control <- CHalted
-                    | KBinOpRight (op, rhs, sp) :: rest ->
-                        state.Kont <- KBinOpEval (op, value, sp) :: rest
-                        state.Control <- CExpr rhs
-                    | KBinOpEval (op, leftVal, sp) :: rest ->
-                        state.Kont <- rest
-                        state.Metrics <- { state.Metrics with Operations = state.Metrics.Operations + 1L }
-                        match evalBinOp op leftVal value sp with
-                        | Ok res -> state.Control <- CVal res
-                        | Error diag -> fault <- Some diag
-                    | KAssign (name, AssignOp.Assign, sp) :: rest ->
-                        state.Kont <- rest
-                        let topFrame = List.head state.CallStack
-                        match topFrame.Locals.TryGetValue(name) with
-                        | true, existingId ->
-                            match state.Memory.Write(existingId, value, sp) with
+            while not boundaryReached && fault.IsNone do
+                match state.Limits.MaxSteps with
+                | Some maxSteps when state.StepCount >= maxSteps ->
+                    fault <-
+                        Some (
+                            Diagnostic.runtime
+                                DiagnosticCodes.UnsupportedOperation
+                                (sprintf "Limite máximo de %d passos de execução excedido." maxSteps)
+                                state.CurrentSpan
+                                (Some "Verifique se há um laço infinito ou aumente o limite de passos.")
+                        )
+                | _ ->
+                    match state.Control with
+                    | CHalted ->
+                        state.Status <- Completed
+                        events.Add(ExecutionEvent.Completed state.StepCount)
+                        boundaryReached <- true
+
+                    | CBlock [] ->
+                        match state.Kont with
+                        | KSeq rest :: tail ->
+                            state.Kont <- tail
+                            state.Control <- CBlock rest
+                        | KReturnFrame (_, _, callSpan) :: _ ->
+                            // Implicit return nulo when falling off end of function body
+                            popReturnFrame VNull callSpan
+                        | [] ->
+                            state.Control <- CHalted
+                        | _ ->
+                            state.Control <- CHalted
+
+                    | CBlock (stmt :: rest) ->
+                        if not (List.isEmpty rest) then
+                            state.Kont <- KSeq rest :: state.Kont
+                        state.CurrentSpan <- Stmt.span stmt
+                        state.Control <- CStmt stmt
+
+                    | CStmt stmt ->
+                        let sp = Stmt.span stmt
+                        state.CurrentSpan <- sp
+                        match stmt with
+                        | SAssign (EVar (name, _), op, valueExpr, assignSpan) ->
+                            state.Kont <- KAssign (name, op, assignSpan) :: state.Kont
+                            state.Control <- CExpr valueExpr
+                        | SConst (name, valueExpr, constSpan) ->
+                            state.Kont <- KConst (name, constSpan) :: state.Kont
+                            state.Control <- CExpr valueExpr
+                        | SExpr (expr, exprSpan) ->
+                            state.Kont <- KDropExpr exprSpan :: state.Kont
+                            state.Control <- CExpr expr
+                        | SIf ((condExpr, body, _) :: restBranches, elseBranch, ifSpan) ->
+                            state.Kont <- KIfCond (body, restBranches, elseBranch, ifSpan) :: state.Kont
+                            state.Control <- CExpr condExpr
+                        | SIf ([], Some elseBody, _) ->
+                            state.Control <- CBlock elseBody
+                        | SIf ([], None, ifSpan) ->
+                            state.StepCount <- state.StepCount + 1
+                            state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                            events.Add(StepCompleted (state.StepCount, ifSpan))
+                            state.Control <- CBlock []
+                            state.CurrentSpan <- nextStmtSpan state.Control state.Kont ifSpan
+                            boundaryReached <- true
+                        | SFuncDecl (name, parameters, body, fnSpan) ->
+                            state.Functions[name] <-
+                                { Name = name
+                                  Parameters = parameters
+                                  Body = body
+                                  Span = fnSpan }
+                            state.StepCount <- state.StepCount + 1
+                            state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                            events.Add(StepCompleted (state.StepCount, fnSpan))
+                            state.Control <- CBlock []
+                            state.CurrentSpan <- nextStmtSpan state.Control state.Kont fnSpan
+                            boundaryReached <- true
+                        | SReturn (None, retSpan) ->
+                            popReturnFrame VNull retSpan
+                        | SReturn (Some expr, retSpan) ->
+                            state.Kont <- KReturnVal retSpan :: state.Kont
+                            state.Control <- CExpr expr
+                        | _ ->
+                            fault <-
+                                Some (
+                                    Diagnostic.runtime
+                                        DiagnosticCodes.UnsupportedOperation
+                                        "Instrução ainda não implementada nesta etapa."
+                                        sp
+                                        None
+                                )
+
+                    | CExpr expr ->
+                        match expr with
+                        | ENum (v, _) ->
+                            state.Control <- CVal (VNum (normalizeZero v))
+                        | EBool (b, _) ->
+                            state.Control <- CVal (VBool b)
+                        | EString (s, _) ->
+                            state.Control <- CVal (VString s)
+                        | ENull _ ->
+                            state.Control <- CVal VNull
+                        | EVar (name, sp) ->
+                            match lookupVar state.CallStack name with
+                            | None ->
+                                fault <-
+                                    Some (
+                                        Diagnostic.runtime
+                                            DiagnosticCodes.UndefinedVariable
+                                            (sprintf "Variável '%s' não foi definida." name)
+                                            sp
+                                            (Some (sprintf "Atribua um valor a '%s' antes de usá-la." name))
+                                    )
+                            | Some cid ->
+                                match state.Memory.Read(cid, sp) with
+                                | Ok v -> state.Control <- CVal v
+                                | Error diag -> fault <- Some diag
+                        | EUnary (op, inner, sp) ->
+                            state.Kont <- KUnary (op, sp) :: state.Kont
+                            state.Control <- CExpr inner
+                        | EBinOp (BinOp.And, lhs, rhs, sp) ->
+                            state.Kont <- KAndRhs (rhs, sp) :: state.Kont
+                            state.Control <- CExpr lhs
+                        | EBinOp (BinOp.Or, lhs, rhs, sp) ->
+                            state.Kont <- KOrRhs (rhs, sp) :: state.Kont
+                            state.Control <- CExpr lhs
+                        | EBinOp (op, lhs, rhs, sp) ->
+                            state.Kont <- KBinOpRight (op, rhs, sp) :: state.Kont
+                            state.Control <- CExpr lhs
+                        | ECall (EVar (calleeName, _), args, sp) ->
+                            match extractPositionalArgs args sp with
                             | Error diag -> fault <- Some diag
-                            | Ok oldVal ->
-                                state.Metrics <- { state.Metrics with Writes = state.Metrics.Writes + 1L; Steps = state.Metrics.Steps + 1L }
-                                events.Add(CellWritten (existingId, oldVal, value))
+                            | Ok [] ->
+                                invokeCallee calleeName [] sp
+                            | Ok (firstArg :: restArgs) ->
+                                state.Kont <- KCallArgs (calleeName, [], restArgs, sp) :: state.Kont
+                                state.Control <- CExpr firstArg
+                        | other ->
+                            fault <-
+                                Some (
+                                    Diagnostic.runtime
+                                        DiagnosticCodes.UnsupportedOperation
+                                        "Expressão ainda não implementada nesta etapa."
+                                        (Expr.span other)
+                                        None
+                                )
+
+                    | CVal value ->
+                        match state.Kont with
+                        | [] ->
+                            state.Control <- CHalted
+                        | KUnary (op, sp) :: rest ->
+                            state.Kont <- rest
+                            state.Metrics <- { state.Metrics with Operations = state.Metrics.Operations + 1L }
+                            match evalUnaryOp op value sp with
+                            | Ok res -> state.Control <- CVal res
+                            | Error diag -> fault <- Some diag
+                        | KAndRhs (rhs, sp) :: rest ->
+                            match value with
+                            | VBool false ->
+                                state.Kont <- rest
+                                state.Control <- CVal (VBool false)
+                            | VBool true ->
+                                state.Kont <- KBoolCheck ("e", sp) :: rest
+                                state.Control <- CExpr rhs
+                            | other ->
+                                fault <-
+                                    Some (
+                                        Diagnostic.runtime
+                                            DiagnosticCodes.TypeError
+                                            (sprintf "O operador 'e' exige um valor lógico (Bool) à esquerda, mas recebeu %s." (typeName other))
+                                            sp
+                                            (Some "Use expressões booleanas ('verdadeiro'/'falso') com 'e'.")
+                                    )
+                        | KOrRhs (rhs, sp) :: rest ->
+                            match value with
+                            | VBool true ->
+                                state.Kont <- rest
+                                state.Control <- CVal (VBool true)
+                            | VBool false ->
+                                state.Kont <- KBoolCheck ("ou", sp) :: rest
+                                state.Control <- CExpr rhs
+                            | other ->
+                                fault <-
+                                    Some (
+                                        Diagnostic.runtime
+                                            DiagnosticCodes.TypeError
+                                            (sprintf "O operador 'ou' exige um valor lógico (Bool) à esquerda, mas recebeu %s." (typeName other))
+                                            sp
+                                            (Some "Use expressões booleanas ('verdadeiro'/'falso') com 'ou'.")
+                                    )
+                        | KBoolCheck (opName, sp) :: rest ->
+                            state.Kont <- rest
+                            match value with
+                            | VBool b ->
+                                state.Control <- CVal (VBool b)
+                            | other ->
+                                fault <-
+                                    Some (
+                                        Diagnostic.runtime
+                                            DiagnosticCodes.TypeError
+                                            (sprintf "O operador '%s' exige um valor lógico (Bool) à direita, mas recebeu %s." opName (typeName other))
+                                            sp
+                                            (Some (sprintf "Use expressões booleanas ('verdadeiro'/'falso') com '%s'." opName))
+                                    )
+                        | KBinOpRight (op, rhs, sp) :: rest ->
+                            state.Kont <- KBinOpEval (op, value, sp) :: rest
+                            state.Control <- CExpr rhs
+                        | KBinOpEval (op, leftVal, sp) :: rest ->
+                            state.Kont <- rest
+                            state.Metrics <-
+                                if isComparisonOp op then
+                                    { state.Metrics with Comparisons = state.Metrics.Comparisons + 1L; Operations = state.Metrics.Operations + 1L }
+                                else
+                                    { state.Metrics with Operations = state.Metrics.Operations + 1L }
+                            match evalBinaryOp op leftVal value sp with
+                            | Ok res -> state.Control <- CVal res
+                            | Error diag -> fault <- Some diag
+                        | KIfCond (body, restBranches, elseBranch, sp) :: rest ->
+                            state.Kont <- rest
+                            match value with
+                            | VBool true ->
+                                state.Control <- CBlock body
+                            | VBool false ->
+                                match restBranches with
+                                | (nextCond, nextBody, _) :: more ->
+                                    state.Kont <- KIfCond (nextBody, more, elseBranch, sp) :: state.Kont
+                                    state.Control <- CExpr nextCond
+                                | [] ->
+                                    match elseBranch with
+                                    | Some elseBody ->
+                                        state.Control <- CBlock elseBody
+                                    | None ->
+                                        state.StepCount <- state.StepCount + 1
+                                        state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                                        events.Add(StepCompleted (state.StepCount, sp))
+                                        state.Control <- CBlock []
+                                        state.CurrentSpan <- nextStmtSpan state.Control state.Kont sp
+                                        boundaryReached <- true
+                            | other ->
+                                fault <-
+                                    Some (
+                                        Diagnostic.runtime
+                                            DiagnosticCodes.TypeError
+                                            (sprintf "A condição de 'se' exige um valor lógico (Bool), mas recebeu %s." (typeName other))
+                                            sp
+                                            (Some "Use uma comparação (ex.: 'x > 0') ou valor 'verdadeiro'/'falso' na condição.")
+                                    )
+                        | KCallArgs (calleeName, evalRev, remaining, sp) :: rest ->
+                            let updatedRev = value :: evalRev
+                            match remaining with
+                            | [] ->
+                                state.Kont <- rest
+                                invokeCallee calleeName (List.rev updatedRev) sp
+                            | nextArg :: moreArgs ->
+                                state.Kont <- KCallArgs (calleeName, updatedRev, moreArgs, sp) :: rest
+                                state.Control <- CExpr nextArg
+                        | KReturnVal retSpan :: rest ->
+                            state.Kont <- rest
+                            popReturnFrame value retSpan
+                        | KConst (name, sp) :: rest ->
+                            state.Kont <- rest
+                            let topFrame = List.head state.CallStack
+                            match topFrame.Locals.TryGetValue(name) with
+                            | true, _ ->
+                                fault <-
+                                    Some (
+                                        Diagnostic.runtime
+                                            DiagnosticCodes.ConstReassignment
+                                            (sprintf "Não é permitido redeclarar ou alterar a constante '%s'." name)
+                                            sp
+                                            (Some "Escolha outro nome ou remova 'const'.")
+                                    )
+                            | false, _ ->
+                                let origin, lifetime =
+                                    if topFrame.Id = FrameId 0 then
+                                        GlobalVar name, Global
+                                    else
+                                        LocalVar (topFrame.Id, name), StackFrame topFrame.Id
+                                let cell = state.Memory.Allocate(value, true, origin, lifetime)
+                                topFrame.Locals[name] <- cell.Id
+                                state.Metrics <- { state.Metrics with Allocations = state.Metrics.Allocations + 1L; Steps = state.Metrics.Steps + 1L }
+                                events.Add(CellAllocated (cell.Id, origin, value))
                                 state.StepCount <- state.StepCount + 1
                                 events.Add(StepCompleted (state.StepCount, sp))
                                 state.Control <- CBlock []
                                 state.CurrentSpan <- nextStmtSpan state.Control state.Kont sp
                                 boundaryReached <- true
-                        | false, _ ->
-                            let origin, lifetime =
-                                if topFrame.Id = FrameId 0 then
-                                    GlobalVar name, Global
-                                else
-                                    LocalVar (topFrame.Id, name), StackFrame topFrame.Id
-                            let cell = state.Memory.Allocate(value, false, origin, lifetime)
-                            topFrame.Locals[name] <- cell.Id
-                            state.Metrics <- { state.Metrics with Allocations = state.Metrics.Allocations + 1L; Steps = state.Metrics.Steps + 1L }
-                            events.Add(CellAllocated (cell.Id, origin, value))
+                        | KAssign (name, op, sp) :: rest ->
+                            state.Kont <- rest
+                            let topFrame = List.head state.CallStack
+                            match compoundToBinOp op with
+                            | Some binOp ->
+                                match lookupVar state.CallStack name with
+                                | None ->
+                                    fault <-
+                                        Some (
+                                            Diagnostic.runtime
+                                                DiagnosticCodes.UndefinedVariable
+                                                (sprintf "Variável '%s' não foi definida." name)
+                                                sp
+                                                (Some (sprintf "Inicialize '%s' antes de usar atribuição composta." name))
+                                        )
+                                | Some cid ->
+                                    match state.Memory.Read(cid, sp) with
+                                    | Error diag -> fault <- Some diag
+                                    | Ok curVal ->
+                                        match evalBinaryOp binOp curVal value sp with
+                                        | Error diag -> fault <- Some diag
+                                        | Ok computed ->
+                                            match state.Memory.Write(cid, computed, sp) with
+                                            | Error diag -> fault <- Some diag
+                                            | Ok oldVal ->
+                                                state.Metrics <- { state.Metrics with Operations = state.Metrics.Operations + 1L; Writes = state.Metrics.Writes + 1L; Steps = state.Metrics.Steps + 1L }
+                                                events.Add(CellWritten (cid, oldVal, computed))
+                                                state.StepCount <- state.StepCount + 1
+                                                events.Add(StepCompleted (state.StepCount, sp))
+                                                state.Control <- CBlock []
+                                                state.CurrentSpan <- nextStmtSpan state.Control state.Kont sp
+                                                boundaryReached <- true
+                            | None ->
+                                match topFrame.Locals.TryGetValue(name) with
+                                | true, existingId ->
+                                    match state.Memory.Write(existingId, value, sp) with
+                                    | Error diag -> fault <- Some diag
+                                    | Ok oldVal ->
+                                        state.Metrics <- { state.Metrics with Writes = state.Metrics.Writes + 1L; Steps = state.Metrics.Steps + 1L }
+                                        events.Add(CellWritten (existingId, oldVal, value))
+                                        state.StepCount <- state.StepCount + 1
+                                        events.Add(StepCompleted (state.StepCount, sp))
+                                        state.Control <- CBlock []
+                                        state.CurrentSpan <- nextStmtSpan state.Control state.Kont sp
+                                        boundaryReached <- true
+                                | false, _ ->
+                                    let origin, lifetime =
+                                        if topFrame.Id = FrameId 0 then
+                                            GlobalVar name, Global
+                                        else
+                                            LocalVar (topFrame.Id, name), StackFrame topFrame.Id
+                                    let cell = state.Memory.Allocate(value, false, origin, lifetime)
+                                    topFrame.Locals[name] <- cell.Id
+                                    state.Metrics <- { state.Metrics with Allocations = state.Metrics.Allocations + 1L; Steps = state.Metrics.Steps + 1L }
+                                    events.Add(CellAllocated (cell.Id, origin, value))
+                                    state.StepCount <- state.StepCount + 1
+                                    events.Add(StepCompleted (state.StepCount, sp))
+                                    state.Control <- CBlock []
+                                    state.CurrentSpan <- nextStmtSpan state.Control state.Kont sp
+                                    boundaryReached <- true
+                        | KDropExpr sp :: rest ->
+                            state.Kont <- rest
+                            state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
                             state.StepCount <- state.StepCount + 1
                             events.Add(StepCompleted (state.StepCount, sp))
                             state.Control <- CBlock []
                             state.CurrentSpan <- nextStmtSpan state.Control state.Kont sp
                             boundaryReached <- true
-                    | KAssign (_, _, sp) :: _ ->
-                        fault <-
-                            Some (
-                                Diagnostic.runtime
-                                    DiagnosticCodes.UnsupportedOperation
-                                    "Operador de atribuição composta ainda não implementado nesta etapa."
-                                    sp
-                                    None
-                            )
-                    | KDropExpr sp :: rest ->
-                        state.Kont <- rest
-                        state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
-                        state.StepCount <- state.StepCount + 1
-                        events.Add(StepCompleted (state.StepCount, sp))
-                        state.Control <- CBlock []
-                        state.CurrentSpan <- nextStmtSpan state.Control state.Kont sp
-                        boundaryReached <- true
-                    | KSeq stmts :: rest ->
-                        state.Kont <- rest
-                        state.Control <- CBlock stmts
+                        | KSeq stmts :: rest ->
+                            state.Kont <- rest
+                            state.Control <- CBlock stmts
+                        | KReturnFrame (_, _, callSpan) :: _ ->
+                            popReturnFrame value callSpan
 
             match fault with
             | Some diag ->
@@ -313,7 +674,6 @@ module Machine =
                 match state.Status with
                 | Completed -> Finished (state.StepCount, List.ofSeq events)
                 | _ ->
-                    // Check if no more statements remain after this macro-step
                     let hasMore =
                         match state.Control, state.Kont with
                         | CHalted, _ -> false

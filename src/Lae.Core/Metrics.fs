@@ -7,7 +7,8 @@ module Metrics =
           Operations: int64
           Comparisons: int64
           Allocations: int64
-          Writes: int64 }
+          Writes: int64
+          Calls: int64 }
 
     [<RequireQualifiedAccess>]
     module CostMetrics =
@@ -16,7 +17,8 @@ module Metrics =
               Operations = 0L
               Comparisons = 0L
               Allocations = 0L
-              Writes = 0L }
+              Writes = 0L
+              Calls = 0L }
 
     type ExecutionLimits =
         { MaxSteps: int option

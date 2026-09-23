@@ -20,10 +20,34 @@ module Api =
             for e in evts do
                 eventLog.Add(e)
 
+        let isTerminal () =
+            match state.Status with
+            | Completed
+            | Faulted _ -> true
+            | _ -> false
+
+        let checkBreakpoint (skipLine: int option) : StepOutcome option =
+            if isTerminal () then
+                None
+            else
+                let line = state.CurrentSpan.StartLine
+                let isSkipped =
+                    match skipLine with
+                    | Some sl -> sl = line
+                    | None -> false
+                if not isSkipped && state.Breakpoints.Contains(line) then
+                    state.Status <- Paused
+                    let evt = ExecutionEvent.BreakpointHit (line, state.CurrentSpan)
+                    eventLog.Add(evt)
+                    Some (HitBreakpoint (line, [ evt ]))
+                else
+                    None
+
         member _.CurrentSnapshot: ExecutionSnapshot = history.Current
         member _.History: IReadOnlyList<ExecutionSnapshot> = history.All
         member _.Events: IReadOnlyList<ExecutionEvent> = eventLog.AsReadOnly() :> IReadOnlyList<ExecutionEvent>
         member _.Status: ExecutionStatus = state.Status
+        member _.Metrics: CostMetrics = state.Metrics
 
         member _.AddBreakpoint(line: int) : unit =
             state.Breakpoints.Add(line) |> ignore
@@ -60,13 +84,91 @@ module Api =
                 history.Append(SnapshotBuilder.capture state)
             outcome
 
-        member this.RunToEnd(ct: CancellationToken) : StepOutcome =
-            state.PauseRequested <- false
+        member this.StepInto() : StepOutcome =
+            this.Step()
+
+        member this.StepOver() : StepOutcome =
+            let startDepth = state.CallStack.Length
+            let firstOutcome = this.Step()
+            match firstOutcome with
+            | Finished _
+            | Failed _
+            | HitBreakpoint _
+            | StoppedPaused _ -> firstOutcome
+            | Stepped _ ->
+                let mutable lastOutcome = firstOutcome
+                let mutable keepGoing =
+                    not (isTerminal ())
+                    && (state.CallStack.Length > startDepth
+                        || (state.CallStack.Length = startDepth
+                            && match state.Control with CVal _ -> true | _ -> false))
+                while keepGoing do
+                    if state.PauseRequested then
+                        state.Status <- Paused
+                        let pauseEvt = ExecutionEvent.Paused (state.StepCount, state.CurrentSpan)
+                        eventLog.Add(pauseEvt)
+                        lastOutcome <- StoppedPaused (state.StepCount, [ pauseEvt ])
+                        keepGoing <- false
+                    else
+                        match checkBreakpoint None with
+                        | Some bp ->
+                            lastOutcome <- bp
+                            keepGoing <- false
+                        | None ->
+                            let o = this.Step()
+                            lastOutcome <- o
+                            match o with
+                            | Stepped _ ->
+                                keepGoing <-
+                                    not (isTerminal ())
+                                    && (state.CallStack.Length > startDepth
+                                        || (state.CallStack.Length = startDepth
+                                            && match state.Control with CVal _ -> true | _ -> false))
+                            | _ ->
+                                keepGoing <- false
+                lastOutcome
+
+        member this.StepOut() : StepOutcome =
+            let startDepth = state.CallStack.Length
+            if startDepth <= 1 then
+                this.RunToEnd(CancellationToken.None)
+            else
+                let mutable lastOutcome = Stepped (state.StepCount, [])
+                let mutable keepGoing = not (isTerminal ())
+                let mutable skipLine = Some state.CurrentSpan.StartLine
+                while keepGoing do
+                    if state.PauseRequested then
+                        state.Status <- Paused
+                        let pauseEvt = ExecutionEvent.Paused (state.StepCount, state.CurrentSpan)
+                        eventLog.Add(pauseEvt)
+                        lastOutcome <- StoppedPaused (state.StepCount, [ pauseEvt ])
+                        keepGoing <- false
+                    else
+                        match checkBreakpoint skipLine with
+                        | Some bp ->
+                            lastOutcome <- bp
+                            keepGoing <- false
+                        | None ->
+                            skipLine <- None
+                            let o = this.Step()
+                            lastOutcome <- o
+                            match o with
+                            | Stepped _ ->
+                                if isTerminal () || state.CallStack.Length < startDepth then
+                                    keepGoing <- false
+                            | _ ->
+                                keepGoing <- false
+                lastOutcome
+
+        member private this.runLoop (ct: CancellationToken) (skipInitialBreakpoint: bool) : StepOutcome =
             let mutable keepGoing = true
             let mutable lastOutcome = Finished (state.StepCount, [])
+            let mutable skipLine =
+                if skipInitialBreakpoint then Some state.CurrentSpan.StartLine else None
 
             while keepGoing do
                 if ct.IsCancellationRequested || state.PauseRequested then
+                    state.PauseRequested <- false
                     state.Status <- Paused
                     let pauseEvt = ExecutionEvent.Paused (state.StepCount, state.CurrentSpan)
                     eventLog.Add(pauseEvt)
@@ -81,22 +183,32 @@ module Api =
                         lastOutcome <- Failed (diag, [])
                         keepGoing <- false
                     | _ ->
-                        let outcome = this.Step()
-                        lastOutcome <- outcome
-                        match outcome with
-                        | Stepped _ ->
-                            if state.Status = Completed then
-                                keepGoing <- false
-                        | Finished _
-                        | Failed _
-                        | HitBreakpoint _
-                        | StoppedPaused _ ->
+                        match checkBreakpoint skipLine with
+                        | Some bp ->
+                            lastOutcome <- bp
                             keepGoing <- false
+                        | None ->
+                            skipLine <- None
+                            let outcome = this.Step()
+                            lastOutcome <- outcome
+                            match outcome with
+                            | Stepped _ ->
+                                if state.Status = Completed then
+                                    keepGoing <- false
+                            | Finished _
+                            | Failed _
+                            | HitBreakpoint _
+                            | StoppedPaused _ ->
+                                keepGoing <- false
 
             lastOutcome
 
+        member this.RunToEnd(ct: CancellationToken) : StepOutcome =
+            this.runLoop ct false
+
         member this.Resume(ct: CancellationToken) : StepOutcome =
-            this.RunToEnd(ct)
+            state.PauseRequested <- false
+            this.runLoop ct true
 
     [<RequireQualifiedAccess>]
     module LaeEngine =
