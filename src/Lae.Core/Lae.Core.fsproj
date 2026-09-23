@@ -23,5 +23,7 @@
     <Compile Include="$(FsYaccOutputFolder)Syntax.fs" />
     <Compile Include="Parser.fs" />
     <Compile Include="Memory.fs" />
+    <Compile Include="Metrics.fs" />
+    <Compile Include="Builtins.fs" />
   </ItemGroup>
 </Project>
