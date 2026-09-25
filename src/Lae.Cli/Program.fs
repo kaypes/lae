@@ -1,23 +1,27 @@
 open System.Threading
 open Lae.Core.Diagnostics
+open Lae.Core.Machine
 open Lae.Core.Api
 
 [<EntryPoint>]
 let main _args =
-    let source = "x = 1 + 2"
-    match LaeEngine.createSession source None with
+    let source =
+        "const SAUDACAO = \"lae fase 1\"\n" +
+        "q = -7 // 2\n" +
+        "r = -7 % 2\n" +
+        "ok = verdadeiro ou (1 / 0 == 0)\n" +
+        "msg = SAUDACAO + \": ok\"\n" +
+        "imprima(msg, q, r, ok)\n"
+
+    match LaeEngine.createSession source (Some (fun line -> printfn "%s" line)) with
     | Error diag ->
         eprintfn "%s" (formatDiagnostic source diag)
         1
     | Ok session ->
-        let _outcome = session.RunToEnd(CancellationToken.None)
-        let snap = session.CurrentSnapshot
-        let globalFrame = snap.Frames |> List.last
-        match Map.tryFind "x" globalFrame.Variables with
-        | Some cid ->
-            let cell = snap.Cells[cid]
-            printfn "lae tracer ok: x = %s (snapshots=%d)" cell.FormattedValue session.History.Count
-            0
-        | None ->
-            eprintfn "lae tracer falhou: variável 'x' não encontrada no snapshot."
+        match session.RunToEnd(CancellationToken.None) with
+        | Failed (diag, _) ->
+            eprintfn "%s" (formatDiagnostic source diag)
             1
+        | _ ->
+            printfn "lae ok (passos=%d, snapshots=%d)" session.CurrentSnapshot.StepIndex session.History.Count
+            0
