@@ -46,8 +46,15 @@ let parse_error_rich =
 %type <Lae.Core.Ast.Stmt list> block
 %type <(Lae.Core.Ast.Expr * Lae.Core.Ast.Stmt list * Lae.Core.Diagnostics.SourceSpan) list * Lae.Core.Ast.Stmt list option> else_tail
 %type <Lae.Core.Ast.AssignOp> assign_op
-%type <string list> param_list_opt
-%type <string list> param_list
+%type <Lae.Core.Ast.TypeAnnotation> type_expr
+%type <Lae.Core.Ast.ParamDecl> param
+%type <Lae.Core.Ast.ParamDecl list> param_list_opt
+%type <Lae.Core.Ast.ParamDecl list> param_list
+%type <Lae.Core.Ast.TypeAnnotation option> return_type_opt
+%type <Lae.Core.Ast.Expr option> passo_opt
+%type <Lae.Core.Ast.StructFieldDecl list> struct_block
+%type <Lae.Core.Ast.StructFieldDecl list> struct_field_list
+%type <Lae.Core.Ast.StructFieldDecl> struct_field
 %type <Lae.Core.Ast.CallArg list> arg_list_opt
 %type <Lae.Core.Ast.CallArg list> arg_list
 %type <Lae.Core.Ast.CallArg> call_arg
@@ -82,25 +89,66 @@ block:
     | NEWLINE INDENT stmt_list_nonempty DEDENT { List.rev $3 }
 
 stmt:
+    | IDENT COLON type_expr EQ or_expr NEWLINE {
+        let varSpan = spanFromRange (parseState.InputRange(1))
+        SAssign (EVar ($1, varSpan), Some $3, AssignOp.Assign, $5, spanFromRange parseState.ResultRange)
+      }
     | or_expr assign_op or_expr NEWLINE {
-        SAssign ($1, $2, $3, spanFromRange parseState.ResultRange)
+        SAssign ($1, None, $2, $3, spanFromRange parseState.ResultRange)
       }
     | KW_CONST IDENT EQ or_expr NEWLINE {
-        SConst ($2, $4, spanFromRange parseState.ResultRange)
+        SConst ($2, None, $4, spanFromRange parseState.ResultRange)
+      }
+    | KW_CONST IDENT COLON type_expr EQ or_expr NEWLINE {
+        SConst ($2, Some $4, $6, spanFromRange parseState.ResultRange)
       }
     | KW_RETORNA NEWLINE {
-        SReturn (None, spanFromRange parseState.ResultRange)
+        SReturn (None, None, spanFromRange parseState.ResultRange)
+      }
+    | KW_RETORNA KW_SE or_expr NEWLINE {
+        SReturn (None, Some $3, spanFromRange parseState.ResultRange)
       }
     | KW_RETORNA or_expr NEWLINE {
-        SReturn (Some $2, spanFromRange parseState.ResultRange)
+        SReturn (Some $2, None, spanFromRange parseState.ResultRange)
+      }
+    | KW_RETORNA or_expr KW_SE or_expr NEWLINE {
+        SReturn (Some $2, Some $4, spanFromRange parseState.ResultRange)
+      }
+    | KW_PARE NEWLINE {
+        SBreak (None, spanFromRange parseState.ResultRange)
+      }
+    | KW_PARE KW_SE or_expr NEWLINE {
+        SBreak (Some $3, spanFromRange parseState.ResultRange)
+      }
+    | KW_CONTINUE NEWLINE {
+        SContinue (None, spanFromRange parseState.ResultRange)
+      }
+    | KW_CONTINUE KW_SE or_expr NEWLINE {
+        SContinue (Some $3, spanFromRange parseState.ResultRange)
       }
     | KW_SE or_expr COLON block else_tail {
         let headSpan = SourceSpan.combine (spanFromRange (parseState.InputRange(1))) (spanFromRange (parseState.InputRange(3)))
         let (elifBranches, elseBranch) = $5
         SIf (($2, $4, headSpan) :: elifBranches, elseBranch, spanFromRange parseState.ResultRange)
       }
-    | KW_FUNC IDENT LPAREN param_list_opt RPAREN COLON block {
-        SFuncDecl ($2, $4, $7, spanFromRange parseState.ResultRange)
+    | KW_ENQUANTO or_expr COLON block {
+        SWhile ($2, $4, spanFromRange parseState.ResultRange)
+      }
+    | KW_PARA IDENT KW_EM or_expr passo_opt COLON block {
+        let sp = spanFromRange parseState.ResultRange
+        match $4, $5 with
+        | ERange (startExpr, endExpr, _), stepOpt ->
+            SForRange ($2, startExpr, endExpr, stepOpt, $7, sp)
+        | iterableExpr, None ->
+            SForEach ($2, iterableExpr, $7, sp)
+        | _, Some stepExpr ->
+            raise (LaeSyntaxException (None, [], Expr.span stepExpr))
+      }
+    | KW_FUNC IDENT LPAREN param_list_opt RPAREN return_type_opt COLON block {
+        SFuncDecl ($2, $4, $6, $8, spanFromRange parseState.ResultRange)
+      }
+    | KW_ESTRUTURA IDENT COLON struct_block {
+        SStructDecl ($2, $4, spanFromRange parseState.ResultRange)
       }
     | or_expr NEWLINE {
         SExpr ($1, spanFromRange parseState.ResultRange)
@@ -126,13 +174,54 @@ assign_op:
     | SLASHSLASHEQ { AssignOp.FloorDivAssign }
     | PERCENTEQ { AssignOp.ModAssign }
 
+type_expr:
+    | IDENT { TName ($1, spanFromRange parseState.ResultRange) }
+    | STAR type_expr { TPointer ($2, spanFromRange parseState.ResultRange) }
+
+param:
+    | IDENT {
+        { Name = $1; TypeAnnotation = None; Span = spanFromRange parseState.ResultRange }
+      }
+    | IDENT COLON type_expr {
+        { Name = $1; TypeAnnotation = Some $3; Span = spanFromRange parseState.ResultRange }
+      }
+
 param_list_opt:
     | /* empty */ { [] }
     | param_list { List.rev $1 }
 
 param_list:
-    | IDENT { [ $1 ] }
-    | param_list COMMA IDENT { $3 :: $1 }
+    | param { [ $1 ] }
+    | param_list COMMA param { $3 :: $1 }
+
+return_type_opt:
+    | /* empty */ { None }
+    | ARROW type_expr { Some $2 }
+
+passo_opt:
+    | /* empty */ { None }
+    | KW_PASSO or_expr { Some $2 }
+
+struct_block:
+    | NEWLINE INDENT struct_field_list DEDENT { List.rev $3 }
+
+struct_field_list:
+    | struct_field { [ $1 ] }
+    | struct_field_list struct_field { $2 :: $1 }
+
+struct_field:
+    | IDENT NEWLINE {
+        { Name = $1; TypeAnnotation = None; DefaultValue = None; Span = spanFromRange parseState.ResultRange }
+      }
+    | IDENT COLON type_expr NEWLINE {
+        { Name = $1; TypeAnnotation = Some $3; DefaultValue = None; Span = spanFromRange parseState.ResultRange }
+      }
+    | IDENT EQ or_expr NEWLINE {
+        { Name = $1; TypeAnnotation = None; DefaultValue = Some $3; Span = spanFromRange parseState.ResultRange }
+      }
+    | IDENT COLON type_expr EQ or_expr NEWLINE {
+        { Name = $1; TypeAnnotation = Some $3; DefaultValue = Some $5; Span = spanFromRange parseState.ResultRange }
+      }
 
 arg_list_opt:
     | /* empty */ { [] }
@@ -143,7 +232,7 @@ arg_list:
     | arg_list COMMA call_arg { $3 :: $1 }
 
 call_arg:
-    | IDENT EQ or_expr { Named ($1, $3, spanFromRange parseState.ResultRange) }
+    | IDENT COLON or_expr { Named ($1, $3, spanFromRange parseState.ResultRange) }
     | or_expr { Positional $1 }
 
 expr_list_opt:

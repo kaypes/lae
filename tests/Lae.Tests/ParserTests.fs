@@ -90,9 +90,9 @@ let parserTests =
         testCase "Level 11: assignments, const, and compound assignments" <| fun () ->
             let prog = parseOk "const N = 10\nx = 1 + 2\nx += 3\n"
             match prog.Statements with
-            | [ SConst ("N", ENum (10.0, _), _)
-                SAssign (EVar ("x", _), AssignOp.Assign, EBinOp (BinOp.Add, ENum (1.0, _), ENum (2.0, _), _), _)
-                SAssign (EVar ("x", _), AssignOp.AddAssign, ENum (3.0, _), _) ] -> ()
+            | [ SConst ("N", None, ENum (10.0, _), _)
+                SAssign (EVar ("x", _), None, AssignOp.Assign, EBinOp (BinOp.Add, ENum (1.0, _), ENum (2.0, _), _), _)
+                SAssign (EVar ("x", _), None, AssignOp.AddAssign, ENum (3.0, _), _) ] -> ()
             | other -> failtestf "AST inesperada para atribuições: %A" other
 
         testCase "indented se/senao se/senao and func/retorna blocks with exact SourceSpan" <| fun () ->
@@ -104,7 +104,7 @@ let parserTests =
                 "        retorna 0\n"
             let prog = parseOk src
             match prog.Statements with
-            | [ SFuncDecl ("dobro", [ "n" ], [ SIf ([ (EBinOp (BinOp.Gt, EVar ("n", _), ENum (0.0, _), _), [ SReturn (Some _, ret1Span) ], _) ], Some [ SReturn (Some _, ret2Span) ], ifSpan) ], fnSpan) ] ->
+            | [ SFuncDecl ("dobro", [ { Name = "n"; TypeAnnotation = None } ], None, [ SIf ([ (EBinOp (BinOp.Gt, EVar ("n", _), ENum (0.0, _), _), [ SReturn (Some _, None, ret1Span) ], _) ], Some [ SReturn (Some _, None, ret2Span) ], ifSpan) ], fnSpan) ] ->
                 Expect.equal fnSpan.StartLine 1 "func começa na linha 1"
                 Expect.equal ifSpan.StartLine 2 "se começa na linha 2"
                 Expect.equal ret1Span.StartLine 3 "primeiro retorna na linha 3"

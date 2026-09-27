@@ -56,6 +56,11 @@ module Machine =
           Body: Stmt list
           Span: SourceSpan }
 
+    type StructDef =
+        { Name: string
+          Fields: StructFieldDecl list
+          Span: SourceSpan }
+
     type KontFrame =
         | KSeq of Stmt list
         | KAssign of name: string * op: AssignOp * span: SourceSpan
@@ -68,6 +73,8 @@ module Machine =
         | KOrRhs of rhs: Expr * span: SourceSpan
         | KBoolCheck of opName: string * span: SourceSpan
         | KIfCond of body: Stmt list * remainingBranches: (Expr * Stmt list * SourceSpan) list * elseBranch: Stmt list option * span: SourceSpan
+        | KWhileCond of cond: Expr * body: Stmt list * span: SourceSpan
+        | KWhileLoop of cond: Expr * body: Stmt list * span: SourceSpan
         | KCallArgs of calleeName: string * evaluatedRev: Value list * remaining: Expr list * span: SourceSpan
         | KReturnVal of span: SourceSpan
         | KReturnFrame of functionName: string * frameId: FrameId * callSpan: SourceSpan
@@ -77,6 +84,7 @@ module Machine =
           mutable CallStack: CallFrame list
           mutable Kont: KontFrame list
           Functions: Dictionary<string, FunctionDef>
+          Structs: Dictionary<string, StructDef>
           Memory: CellStore
           mutable Metrics: CostMetrics
           Limits: ExecutionLimits
@@ -98,6 +106,7 @@ module Machine =
             kont
             |> List.tryPick (function
                 | KSeq (s :: _) -> Some (Stmt.span s)
+                | KWhileLoop (_, _, whileSpan) -> Some whileSpan
                 | KReturnFrame (_, _, callSpan) -> Some callSpan
                 | _ -> None)
             |> Option.defaultValue fallback
@@ -171,6 +180,7 @@ module Machine =
           CallStack = [ globalFrame ]
           Kont = []
           Functions = Dictionary<string, FunctionDef>()
+          Structs = Dictionary<string, StructDef>()
           Memory = CellStore()
           Metrics = CostMetrics.empty
           Limits = limits
@@ -329,6 +339,10 @@ module Machine =
                         | KSeq rest :: tail ->
                             state.Kont <- tail
                             state.Control <- CBlock rest
+                        | KWhileLoop (condExpr, body, whileSpan) :: tail ->
+                            state.Kont <- KWhileCond (condExpr, body, whileSpan) :: tail
+                            state.CurrentSpan <- whileSpan
+                            state.Control <- CExpr condExpr
                         | KReturnFrame (_, _, callSpan) :: _ ->
                             // Implicit return nulo when falling off end of function body
                             popReturnFrame VNull callSpan
@@ -347,10 +361,10 @@ module Machine =
                         let sp = Stmt.span stmt
                         state.CurrentSpan <- sp
                         match stmt with
-                        | SAssign (EVar (name, _), op, valueExpr, assignSpan) ->
+                        | SAssign (EVar (name, _), _typeAnn, op, valueExpr, assignSpan) ->
                             state.Kont <- KAssign (name, op, assignSpan) :: state.Kont
                             state.Control <- CExpr valueExpr
-                        | SConst (name, valueExpr, constSpan) ->
+                        | SConst (name, _typeAnn, valueExpr, constSpan) ->
                             state.Kont <- KConst (name, constSpan) :: state.Kont
                             state.Control <- CExpr valueExpr
                         | SExpr (expr, exprSpan) ->
@@ -368,10 +382,13 @@ module Machine =
                             state.Control <- CBlock []
                             state.CurrentSpan <- nextStmtSpan state.Control state.Kont ifSpan
                             boundaryReached <- true
-                        | SFuncDecl (name, parameters, body, fnSpan) ->
+                        | SWhile (condExpr, body, whileSpan) ->
+                            state.Kont <- KWhileCond (condExpr, body, whileSpan) :: state.Kont
+                            state.Control <- CExpr condExpr
+                        | SFuncDecl (name, parameters, _returnType, body, fnSpan) ->
                             state.Functions[name] <-
                                 { Name = name
-                                  Parameters = parameters
+                                  Parameters = parameters |> List.map (fun p -> p.Name)
                                   Body = body
                                   Span = fnSpan }
                             state.StepCount <- state.StepCount + 1
@@ -380,9 +397,20 @@ module Machine =
                             state.Control <- CBlock []
                             state.CurrentSpan <- nextStmtSpan state.Control state.Kont fnSpan
                             boundaryReached <- true
-                        | SReturn (None, retSpan) ->
+                        | SStructDecl (name, fields, structSpan) ->
+                            state.Structs[name] <-
+                                { Name = name
+                                  Fields = fields
+                                  Span = structSpan }
+                            state.StepCount <- state.StepCount + 1
+                            state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                            events.Add(StepCompleted (state.StepCount, structSpan))
+                            state.Control <- CBlock []
+                            state.CurrentSpan <- nextStmtSpan state.Control state.Kont structSpan
+                            boundaryReached <- true
+                        | SReturn (None, None, retSpan) ->
                             popReturnFrame VNull retSpan
-                        | SReturn (Some expr, retSpan) ->
+                        | SReturn (Some expr, None, retSpan) ->
                             state.Kont <- KReturnVal retSpan :: state.Kont
                             state.Control <- CExpr expr
                         | _ ->
@@ -551,6 +579,32 @@ module Machine =
                                             sp
                                             (Some "Use uma comparação (ex.: 'x > 0') ou valor 'verdadeiro'/'falso' na condição.")
                                     )
+                        | KWhileCond (condExpr, body, whileSpan) :: rest ->
+                            state.Kont <- rest
+                            match value with
+                            | VBool true ->
+                                state.Kont <- KWhileLoop (condExpr, body, whileSpan) :: state.Kont
+                                state.Control <- CBlock body
+                            | VBool false ->
+                                state.StepCount <- state.StepCount + 1
+                                state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                                events.Add(StepCompleted (state.StepCount, whileSpan))
+                                state.Control <- CBlock []
+                                state.CurrentSpan <- nextStmtSpan state.Control state.Kont whileSpan
+                                boundaryReached <- true
+                            | other ->
+                                fault <-
+                                    Some (
+                                        Diagnostic.runtime
+                                            DiagnosticCodes.TypeError
+                                            (sprintf "A condição de 'enquanto' exige um valor lógico (Bool), mas recebeu %s." (typeName other))
+                                            whileSpan
+                                            (Some "Use uma comparação (ex.: 'i <= n') ou valor 'verdadeiro'/'falso' na condição.")
+                                    )
+                        | KWhileLoop (condExpr, body, whileSpan) :: rest ->
+                            state.Kont <- KWhileCond (condExpr, body, whileSpan) :: rest
+                            state.CurrentSpan <- whileSpan
+                            state.Control <- CExpr condExpr
                         | KCallArgs (calleeName, evalRev, remaining, sp) :: rest ->
                             let updatedRev = value :: evalRev
                             match remaining with

@@ -1,5 +1,6 @@
 module Lae.Tests.TracerTests
 
+open System.Threading
 open Expecto
 open Lae.Core.Diagnostics
 open Lae.Core.Memory
@@ -74,5 +75,36 @@ let tracerTests =
                 Expect.isTrue (diag.Code.StartsWith("LAE1")) (sprintf "Código deve iniciar com LAE1, obtido %s" diag.Code)
                 Expect.equal diag.Span.StartLine 1 "Linha deve ser 1"
                 Expect.equal diag.Span.StartCol 5 "Coluna deve ser 5"
+        )
+
+        testCase "Typed procedural func + enquanto executes end-to-end and ignores TypeAnnotation at runtime" (fun () ->
+            let src =
+                "func soma(n: Num) -> Num:\n" +
+                "    total: Num = 0\n" +
+                "    i: Num = 1\n" +
+                "    enquanto i <= n:\n" +
+                "        total += i\n" +
+                "        i += 1\n" +
+                "    retorna total\n" +
+                "resultado: Num = soma(5)\n" +
+                "x: Num = \"dinamico\"\n" +
+                "y: Num = nulo\n"
+
+            let session =
+                match LaeEngine.createSession src None with
+                | Ok s -> s
+                | Error d -> failtestf "Esperava criação de sessão com sucesso, mas obteve erro: %A" d
+
+            let _ = session.RunToEnd(CancellationToken.None)
+            Expect.equal session.Status ExecutionStatus.Completed "Sessão deve concluir sem erros"
+            Expect.isGreaterThan session.History.Count 1 "SnapshotHistory deve registrar múltiplos snapshots"
+            let snap = session.CurrentSnapshot
+            let globalFrame = snap.Frames |> List.last
+            let resVal = snap.Cells[globalFrame.Variables["resultado"]].Value
+            let xVal = snap.Cells[globalFrame.Variables["x"]].Value
+            let yVal = snap.Cells[globalFrame.Variables["y"]].Value
+            Expect.equal resVal (VNum 15.0) "soma(5) deve retornar 15"
+            Expect.equal xVal (VString "dinamico") "TypeAnnotation não deve impor checagem de tipo em runtime"
+            Expect.equal yVal VNull "Atribuir nulo a variável anotada deve executar sem erro"
         )
     ]

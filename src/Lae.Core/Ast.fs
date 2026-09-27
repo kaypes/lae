@@ -57,13 +57,34 @@ module Ast =
         | EFieldAccess of target: Expr * field: string * SourceSpan
         | EVectorLiteral of Expr list * SourceSpan
 
+    type TypeAnnotation =
+        | TName of name: string * span: SourceSpan
+        | TPointer of inner: TypeAnnotation * span: SourceSpan
+
+    type ParamDecl =
+        { Name: string
+          TypeAnnotation: TypeAnnotation option
+          Span: SourceSpan }
+
+    type StructFieldDecl =
+        { Name: string
+          TypeAnnotation: TypeAnnotation option
+          DefaultValue: Expr option
+          Span: SourceSpan }
+
     type Stmt =
-        | SAssign of target: Expr * op: AssignOp * value: Expr * SourceSpan
-        | SConst of name: string * value: Expr * SourceSpan
+        | SAssign of target: Expr * typeAnnotation: TypeAnnotation option * op: AssignOp * value: Expr * SourceSpan
+        | SConst of name: string * typeAnnotation: TypeAnnotation option * value: Expr * SourceSpan
         | SExpr of Expr * SourceSpan
         | SIf of branches: (Expr * Stmt list * SourceSpan) list * elseBranch: Stmt list option * SourceSpan
-        | SFuncDecl of name: string * parameters: string list * body: Stmt list * SourceSpan
-        | SReturn of Expr option * SourceSpan
+        | SWhile of cond: Expr * body: Stmt list * SourceSpan
+        | SForRange of varName: string * startExpr: Expr * endExpr: Expr * stepExpr: Expr option * body: Stmt list * SourceSpan
+        | SForEach of varName: string * iterable: Expr * body: Stmt list * SourceSpan
+        | SFuncDecl of name: string * parameters: ParamDecl list * returnType: TypeAnnotation option * body: Stmt list * SourceSpan
+        | SStructDecl of name: string * fields: StructFieldDecl list * SourceSpan
+        | SReturn of value: Expr option * guard: Expr option * SourceSpan
+        | SBreak of guard: Expr option * SourceSpan
+        | SContinue of guard: Expr option * SourceSpan
 
     type Program =
         { Statements: Stmt list }
@@ -89,9 +110,15 @@ module Ast =
     module Stmt =
         let span (stmt: Stmt) : SourceSpan =
             match stmt with
-            | SAssign (_, _, _, s)
-            | SConst (_, _, s)
+            | SAssign (_, _, _, _, s)
+            | SConst (_, _, _, s)
             | SExpr (_, s)
             | SIf (_, _, s)
-            | SFuncDecl (_, _, _, s)
-            | SReturn (_, s) -> s
+            | SWhile (_, _, s)
+            | SForRange (_, _, _, _, _, s)
+            | SForEach (_, _, _, s)
+            | SFuncDecl (_, _, _, _, s)
+            | SStructDecl (_, _, s)
+            | SReturn (_, _, s)
+            | SBreak (_, s)
+            | SContinue (_, s) -> s
