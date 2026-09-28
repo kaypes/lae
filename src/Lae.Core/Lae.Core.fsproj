@@ -25,5 +25,6 @@
     <Compile Include="Memory.fs" />
     <Compile Include="Metrics.fs" />
     <Compile Include="Builtins.fs" />
+    <Compile Include="Bytecode.fs" />
   </ItemGroup>
 </Project>
