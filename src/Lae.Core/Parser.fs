@@ -194,6 +194,8 @@ module Parser =
         try
             Ok (Grammar.program nextToken lexbuf)
         with
+        | LaeParseDiagnosticException diag ->
+            Error diag
         | LaeSyntaxException (tokOpt, shiftTokens, span) ->
             let effectiveSpan =
                 if span.StartLine = 1 && span.StartCol = 1 && lastSpan <> SourceSpan.zero then

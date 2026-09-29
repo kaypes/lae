@@ -142,7 +142,15 @@ stmt:
         | iterableExpr, None ->
             SForEach ($2, iterableExpr, $7, sp)
         | _, Some stepExpr ->
-            raise (LaeSyntaxException (None, [], Expr.span stepExpr))
+            raise (
+                LaeParseDiagnosticException (
+                    Diagnostic.syntax
+                        DiagnosticCodes.UnexpectedToken
+                        "A cláusula 'passo' só pode ser usada em laços 'para' com intervalo ('a..b')."
+                        (Expr.span stepExpr)
+                        (Some "Use 'para i em inicio..fim passo p:' para iterar com passo.")
+                )
+            )
       }
     | KW_FUNC IDENT LPAREN param_list_opt RPAREN return_type_opt COLON block {
         SFuncDecl ($2, $4, $6, $8, spanFromRange parseState.ResultRange)

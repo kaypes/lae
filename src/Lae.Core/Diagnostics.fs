@@ -49,6 +49,9 @@ module Diagnostics =
     /// and caught in Parser.fs to produce a clean PT-BR Diagnostic.
     exception internal LaeSyntaxException of currentToken: obj option * shiftTokens: int list * span: SourceSpan
 
+    /// Internal exception raised by grammar semantic actions to propagate a dedicated PT-BR Diagnostic verbatim.
+    exception internal LaeParseDiagnosticException of Diagnostic
+
     [<RequireQualifiedAccess>]
     module DiagnosticCodes =
         // Lexical errors (LAE1xxx)
@@ -71,6 +74,10 @@ module Diagnostics =
         let [<Literal>] ConstReassignment = "LAE3004"
         let [<Literal>] InvalidCellAccess = "LAE3005"
         let [<Literal>] IntegerRequired = "LAE3006"
+        let [<Literal>] ZeroStep = "LAE3007"
+        let [<Literal>] MaxStepsExceeded = "LAE3008"
+        let [<Literal>] MaxCallDepthExceeded = "LAE3009"
+        let [<Literal>] InvalidControlFlow = "LAE3010"
         let [<Literal>] UnsupportedOperation = "LAE3099"
 
     [<RequireQualifiedAccess>]
