@@ -61,9 +61,15 @@ module Machine =
           Fields: StructFieldDecl list
           Span: SourceSpan }
 
+    type EvaluatedArg =
+        { Name: string option
+          Value: Value
+          Span: SourceSpan }
+
     type KontFrame =
         | KSeq of Stmt list
-        | KAssign of name: string * op: AssignOp * span: SourceSpan
+        | KAssign of name: string * span: SourceSpan
+        | KAssignCompound of cellId: CellId * op: BinOp * span: SourceSpan
         | KConst of name: string * span: SourceSpan
         | KDropExpr of span: SourceSpan
         | KUnary of op: UnaryOp * span: SourceSpan
@@ -75,9 +81,12 @@ module Machine =
         | KIfCond of body: Stmt list * remainingBranches: (Expr * Stmt list * SourceSpan) list * elseBranch: Stmt list option * span: SourceSpan
         | KWhileCond of cond: Expr * body: Stmt list * span: SourceSpan
         | KWhileLoop of cond: Expr * body: Stmt list * span: SourceSpan
-        | KCallArgs of calleeName: string * evaluatedRev: Value list * remaining: Expr list * span: SourceSpan
+        | KCallArgs of calleeName: string * evaluatedRev: EvaluatedArg list * remaining: CallArg list * span: SourceSpan
         | KReturnVal of span: SourceSpan
         | KReturnFrame of functionName: string * frameId: FrameId * callSpan: SourceSpan
+        | KGuardReturn of valueExpr: Expr option * span: SourceSpan
+        | KGuardBreak of span: SourceSpan
+        | KGuardContinue of span: SourceSpan
 
     type MachineState =
         { mutable Control: Control
@@ -143,25 +152,82 @@ module Machine =
         | BinOp.GtEq -> true
         | _ -> false
 
-    let private extractPositionalArgs (args: CallArg list) (span: SourceSpan) : Result<Expr list, Diagnostic> =
-        let acc = ResizeArray<Expr>()
+    let private bindCallArgs
+        (calleeName: string)
+        (paramNames: string list)
+        (evalArgs: EvaluatedArg list)
+        (callSpan: SourceSpan)
+        : Result<Value list, Diagnostic> =
+        let paramArr = Array.ofList paramNames
+        let bound: Value option array = Array.create paramArr.Length None
+        let mutable posIndex = 0
+        let mutable seenNamed = false
         let mutable err: Diagnostic option = None
-        for a in args do
+
+        for arg in evalArgs do
             if err.IsNone then
-                match a with
-                | Positional e -> acc.Add(e)
-                | Named (_, _, sp) ->
-                    err <-
-                        Some (
-                            Diagnostic.runtime
-                                DiagnosticCodes.UnsupportedOperation
-                                "Argumentos nomeados serão habilitados na fase de estruturas e chamadas completas."
-                                sp
-                                None
-                        )
+                match arg.Name with
+                | None ->
+                    if seenNamed then
+                        err <-
+                            Some (
+                                Diagnostic.runtime
+                                    DiagnosticCodes.TypeError
+                                    (sprintf "Argumento posicional não pode aparecer após argumento nomeado na chamada de '%s'." calleeName)
+                                    arg.Span
+                                    (Some "Coloque todos os argumentos posicionais antes dos argumentos nomeados.")
+                            )
+                    elif posIndex >= paramArr.Length then
+                        err <-
+                            Some (
+                                Diagnostic.runtime
+                                    DiagnosticCodes.TypeError
+                                    (sprintf "Função '%s' espera %d argumento(s), mas recebeu %d." calleeName paramArr.Length evalArgs.Length)
+                                    callSpan
+                                    (Some "Verifique a quantidade de argumentos passados na chamada.")
+                            )
+                    else
+                        bound[posIndex] <- Some arg.Value
+                        posIndex <- posIndex + 1
+                | Some paramName ->
+                    seenNamed <- true
+                    match Array.tryFindIndex (fun p -> p = paramName) paramArr with
+                    | None ->
+                        err <-
+                            Some (
+                                Diagnostic.runtime
+                                    DiagnosticCodes.TypeError
+                                    (sprintf "Parâmetro nomeado '%s' não existe na função '%s'." paramName calleeName)
+                                    arg.Span
+                                    (Some "Verifique o nome do parâmetro na declaração da função.")
+                            )
+                    | Some idx ->
+                        if bound[idx].IsSome then
+                            err <-
+                                Some (
+                                    Diagnostic.runtime
+                                        DiagnosticCodes.TypeError
+                                        (sprintf "Parâmetro '%s' foi informado mais de uma vez na chamada de '%s'." paramName calleeName)
+                                        arg.Span
+                                        (Some "Passe cada parâmetro apenas uma vez.")
+                                )
+                        else
+                            bound[idx] <- Some arg.Value
+
         match err with
         | Some d -> Error d
-        | None -> Ok (List.ofSeq acc)
+        | None ->
+            match Array.tryFindIndex Option.isNone bound with
+            | Some missingIdx ->
+                Error (
+                    Diagnostic.runtime
+                        DiagnosticCodes.TypeError
+                        (sprintf "Argumento obrigatório '%s' não foi informado na chamada de '%s'." paramArr[missingIdx] calleeName)
+                        callSpan
+                        (Some (sprintf "Função '%s' espera %d argumento(s)." calleeName paramArr.Length))
+                )
+            | None ->
+                Ok (bound |> Array.map Option.get |> Array.toList)
 
     /// Creates initial CEK machine state positioned before the first statement (Snapshot 0).
     let create (program: Program) (builtins: BuiltinContext) (limits: ExecutionLimits) : MachineState =
@@ -225,7 +291,7 @@ module Machine =
                     fault <-
                         Some (
                             Diagnostic.runtime
-                                DiagnosticCodes.UnsupportedOperation
+                                DiagnosticCodes.InvalidControlFlow
                                 "'retorna' só pode ser usado dentro de uma função."
                                 retSpan
                                 (Some "Mova a instrução 'retorna' para dentro de um bloco 'func'.")
@@ -247,12 +313,93 @@ module Machine =
                     state.CurrentSpan <- nextStmtSpan state.Control state.Kont callSpan
                     boundaryReached <- true
 
-            let invokeCallee (calleeName: string) (argVals: Value list) (callSpan: SourceSpan) =
+            let unwindBreak (breakSpan: SourceSpan) =
+                let mutable foundLoop = false
+                let mutable hitBoundary = false
+                let mutable remainingKont = state.Kont
+                while not foundLoop && not hitBoundary do
+                    match remainingKont with
+                    | [] ->
+                        hitBoundary <- true
+                    | KReturnFrame _ :: _ ->
+                        hitBoundary <- true
+                    | KWhileLoop _ :: tail ->
+                        foundLoop <- true
+                        remainingKont <- tail
+                    | _ :: tail ->
+                        remainingKont <- tail
+
+                if not foundLoop then
+                    fault <-
+                        Some (
+                            Diagnostic.runtime
+                                DiagnosticCodes.InvalidControlFlow
+                                "'pare' só pode ser usado dentro de um laço ('enquanto' ou 'para')."
+                                breakSpan
+                                (Some "Mova a instrução 'pare' para dentro de um laço na mesma função.")
+                        )
+                else
+                    state.Kont <- remainingKont
+                    state.StepCount <- state.StepCount + 1
+                    state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                    events.Add(StepCompleted (state.StepCount, breakSpan))
+                    state.Control <- CBlock []
+                    state.CurrentSpan <- nextStmtSpan state.Control state.Kont breakSpan
+                    boundaryReached <- true
+
+            let unwindContinue (contSpan: SourceSpan) =
+                let mutable foundWhile: (Expr * Stmt list * SourceSpan) option = None
+                let mutable hitBoundary = false
+                let mutable remainingKont = state.Kont
+                while foundWhile.IsNone && not hitBoundary do
+                    match remainingKont with
+                    | [] ->
+                        hitBoundary <- true
+                    | KReturnFrame _ :: _ ->
+                        hitBoundary <- true
+                    | KWhileLoop (condExpr, body, whileSpan) :: tail ->
+                        foundWhile <- Some (condExpr, body, whileSpan)
+                        remainingKont <- tail
+                    | _ :: tail ->
+                        remainingKont <- tail
+
+                match foundWhile with
+                | None ->
+                    fault <-
+                        Some (
+                            Diagnostic.runtime
+                                DiagnosticCodes.InvalidControlFlow
+                                "'continue' só pode ser usado dentro de um laço ('enquanto' ou 'para')."
+                                contSpan
+                                (Some "Mova a instrução 'continue' para dentro de um laço na mesma função.")
+                        )
+                | Some (condExpr, body, whileSpan) ->
+                    state.Kont <- KWhileCond (condExpr, body, whileSpan) :: remainingKont
+                    state.StepCount <- state.StepCount + 1
+                    state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                    events.Add(StepCompleted (state.StepCount, contSpan))
+                    state.Control <- CExpr condExpr
+                    state.CurrentSpan <- whileSpan
+                    boundaryReached <- true
+
+            let invokeCallee (calleeName: string) (evalArgs: EvaluatedArg list) (callSpan: SourceSpan) =
                 if calleeName = "imprima" then
-                    let line = evalImprima argVals state.Builtins
-                    state.Output.Add(line)
-                    events.Add(OutputWritten (line, callSpan))
-                    state.Control <- CVal VNull
+                    match evalArgs |> List.tryFind (fun a -> a.Name.IsSome) with
+                    | Some namedArg ->
+                        fault <-
+                            Some (
+                                Diagnostic.runtime
+                                    DiagnosticCodes.TypeError
+                                    "A função nativa 'imprima' não aceita argumentos nomeados."
+                                    namedArg.Span
+                                    (Some "Passe argumentos posicionais para 'imprima(...)'.")
+                            )
+                    | None ->
+                        let argVals = evalArgs |> List.map (fun a -> a.Value)
+                        let line = evalImprima argVals state.Builtins
+                        state.Output.Add(line)
+                        events.Add(OutputWritten (line, callSpan))
+                        state.Control <- CVal VNull
                 else
                     match state.Functions.TryGetValue(calleeName) with
                     | false, _ ->
@@ -265,16 +412,10 @@ module Machine =
                                     (Some (sprintf "Declare 'func %s(...):' antes de chamá-la." calleeName))
                             )
                     | true, fnDef ->
-                        if argVals.Length <> fnDef.Parameters.Length then
-                            fault <-
-                                Some (
-                                    Diagnostic.runtime
-                                        DiagnosticCodes.TypeError
-                                        (sprintf "Função '%s' espera %d argumento(s), mas recebeu %d." calleeName fnDef.Parameters.Length argVals.Length)
-                                        callSpan
-                                        (Some "Verifique a quantidade de argumentos passados na chamada.")
-                                )
-                        else
+                        match bindCallArgs calleeName fnDef.Parameters evalArgs callSpan with
+                        | Error diag ->
+                            fault <- Some diag
+                        | Ok argVals ->
                             let depthExceeded =
                                 match state.Limits.MaxCallDepth with
                                 | Some maxDepth -> state.CallStack.Length >= maxDepth
@@ -361,9 +502,46 @@ module Machine =
                         let sp = Stmt.span stmt
                         state.CurrentSpan <- sp
                         match stmt with
-                        | SAssign (EVar (name, _), _typeAnn, op, valueExpr, assignSpan) ->
-                            state.Kont <- KAssign (name, op, assignSpan) :: state.Kont
-                            state.Control <- CExpr valueExpr
+                        | SAssign (EVar (name, varSpan), _typeAnn, op, valueExpr, assignSpan) ->
+                            match compoundToBinOp op with
+                            | Some binOp ->
+                                let topFrame = List.head state.CallStack
+                                match topFrame.Locals.TryGetValue(name) with
+                                | true, cid ->
+                                    state.Kont <- KAssignCompound (cid, binOp, assignSpan) :: state.Kont
+                                    state.Control <- CExpr valueExpr
+                                | false, _ ->
+                                    fault <-
+                                        Some (
+                                            Diagnostic.runtime
+                                                DiagnosticCodes.UndefinedVariable
+                                                (sprintf "Variável '%s' não foi definida no escopo atual." name)
+                                                varSpan
+                                                (Some (sprintf "Inicialize '%s' no escopo local antes de usar atribuição composta." name))
+                                        )
+                            | None ->
+                                state.Kont <- KAssign (name, assignSpan) :: state.Kont
+                                state.Control <- CExpr valueExpr
+                        | SAssign (EIndex _, _, _, _, assignSpan)
+                        | SAssign (EFieldAccess _, _, _, _, assignSpan)
+                        | SAssign (EUnary (UnaryOp.Deref, _, _), _, _, _, assignSpan) ->
+                            fault <-
+                                Some (
+                                    Diagnostic.runtime
+                                        DiagnosticCodes.UnsupportedOperation
+                                        "Atribuição em índice, campo ou ponteiro será habilitada na fase de estruturas e ponteiros."
+                                        assignSpan
+                                        None
+                                )
+                        | SAssign (otherTarget, _, _, _, _) ->
+                            fault <-
+                                Some (
+                                    Diagnostic.runtime
+                                        DiagnosticCodes.TypeError
+                                        "Alvo de atribuição inválido."
+                                        (Expr.span otherTarget)
+                                        (Some "O lado esquerdo de uma atribuição deve ser uma variável, índice, campo ou desreferência.")
+                                )
                         | SConst (name, _typeAnn, valueExpr, constSpan) ->
                             state.Kont <- KConst (name, constSpan) :: state.Kont
                             state.Control <- CExpr valueExpr
@@ -408,11 +586,24 @@ module Machine =
                             state.Control <- CBlock []
                             state.CurrentSpan <- nextStmtSpan state.Control state.Kont structSpan
                             boundaryReached <- true
+                        | SReturn (valOpt, Some guardExpr, retSpan) ->
+                            state.Kont <- KGuardReturn (valOpt, retSpan) :: state.Kont
+                            state.Control <- CExpr guardExpr
                         | SReturn (None, None, retSpan) ->
                             popReturnFrame VNull retSpan
                         | SReturn (Some expr, None, retSpan) ->
                             state.Kont <- KReturnVal retSpan :: state.Kont
                             state.Control <- CExpr expr
+                        | SBreak (Some guardExpr, breakSpan) ->
+                            state.Kont <- KGuardBreak breakSpan :: state.Kont
+                            state.Control <- CExpr guardExpr
+                        | SBreak (None, breakSpan) ->
+                            unwindBreak breakSpan
+                        | SContinue (Some guardExpr, contSpan) ->
+                            state.Kont <- KGuardContinue contSpan :: state.Kont
+                            state.Control <- CExpr guardExpr
+                        | SContinue (None, contSpan) ->
+                            unwindContinue contSpan
                         | _ ->
                             fault <-
                                 Some (
@@ -461,13 +652,16 @@ module Machine =
                             state.Kont <- KBinOpRight (op, rhs, sp) :: state.Kont
                             state.Control <- CExpr lhs
                         | ECall (EVar (calleeName, _), args, sp) ->
-                            match extractPositionalArgs args sp with
-                            | Error diag -> fault <- Some diag
-                            | Ok [] ->
+                            match args with
+                            | [] ->
                                 invokeCallee calleeName [] sp
-                            | Ok (firstArg :: restArgs) ->
-                                state.Kont <- KCallArgs (calleeName, [], restArgs, sp) :: state.Kont
-                                state.Control <- CExpr firstArg
+                            | firstArg :: _ ->
+                                let firstExpr =
+                                    match firstArg with
+                                    | Positional e -> e
+                                    | Named (_, e, _) -> e
+                                state.Kont <- KCallArgs (calleeName, [], args, sp) :: state.Kont
+                                state.Control <- CExpr firstExpr
                         | other ->
                             fault <-
                                 Some (
@@ -606,17 +800,98 @@ module Machine =
                             state.CurrentSpan <- whileSpan
                             state.Control <- CExpr condExpr
                         | KCallArgs (calleeName, evalRev, remaining, sp) :: rest ->
-                            let updatedRev = value :: evalRev
                             match remaining with
                             | [] ->
                                 state.Kont <- rest
-                                invokeCallee calleeName (List.rev updatedRev) sp
-                            | nextArg :: moreArgs ->
-                                state.Kont <- KCallArgs (calleeName, updatedRev, moreArgs, sp) :: rest
-                                state.Control <- CExpr nextArg
+                                invokeCallee calleeName (List.rev evalRev) sp
+                            | currentArg :: moreArgs ->
+                                let nameOpt, argSpan =
+                                    match currentArg with
+                                    | Positional e -> None, Expr.span e
+                                    | Named (n, _, nsp) -> Some n, nsp
+                                let updatedRev = { Name = nameOpt; Value = value; Span = argSpan } :: evalRev
+                                match moreArgs with
+                                | [] ->
+                                    state.Kont <- rest
+                                    invokeCallee calleeName (List.rev updatedRev) sp
+                                | nextArg :: _ ->
+                                    let nextExpr =
+                                        match nextArg with
+                                        | Positional e -> e
+                                        | Named (_, e, _) -> e
+                                    state.Kont <- KCallArgs (calleeName, updatedRev, moreArgs, sp) :: rest
+                                    state.Control <- CExpr nextExpr
                         | KReturnVal retSpan :: rest ->
                             state.Kont <- rest
                             popReturnFrame value retSpan
+                        | KGuardReturn (valOpt, retSpan) :: rest ->
+                            state.Kont <- rest
+                            match value with
+                            | VBool true ->
+                                match valOpt with
+                                | Some expr ->
+                                    state.Kont <- KReturnVal retSpan :: state.Kont
+                                    state.Control <- CExpr expr
+                                | None ->
+                                    popReturnFrame VNull retSpan
+                            | VBool false ->
+                                state.StepCount <- state.StepCount + 1
+                                state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                                events.Add(StepCompleted (state.StepCount, retSpan))
+                                state.Control <- CBlock []
+                                state.CurrentSpan <- nextStmtSpan state.Control state.Kont retSpan
+                                boundaryReached <- true
+                            | other ->
+                                fault <-
+                                    Some (
+                                        Diagnostic.runtime
+                                            DiagnosticCodes.TypeError
+                                            (sprintf "A condição de guarda em 'retorna ... se' exige um valor lógico (Bool), mas recebeu %s." (typeName other))
+                                            retSpan
+                                            (Some "Use uma comparação (ex.: 'x == 0') ou valor 'verdadeiro'/'falso' na condição de guarda.")
+                                    )
+                        | KGuardBreak breakSpan :: rest ->
+                            state.Kont <- rest
+                            match value with
+                            | VBool true ->
+                                unwindBreak breakSpan
+                            | VBool false ->
+                                state.StepCount <- state.StepCount + 1
+                                state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                                events.Add(StepCompleted (state.StepCount, breakSpan))
+                                state.Control <- CBlock []
+                                state.CurrentSpan <- nextStmtSpan state.Control state.Kont breakSpan
+                                boundaryReached <- true
+                            | other ->
+                                fault <-
+                                    Some (
+                                        Diagnostic.runtime
+                                            DiagnosticCodes.TypeError
+                                            (sprintf "A condição de guarda em 'pare se' exige um valor lógico (Bool), mas recebeu %s." (typeName other))
+                                            breakSpan
+                                            (Some "Use uma comparação (ex.: 'x == 0') ou valor 'verdadeiro'/'falso' na condição de guarda.")
+                                    )
+                        | KGuardContinue contSpan :: rest ->
+                            state.Kont <- rest
+                            match value with
+                            | VBool true ->
+                                unwindContinue contSpan
+                            | VBool false ->
+                                state.StepCount <- state.StepCount + 1
+                                state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                                events.Add(StepCompleted (state.StepCount, contSpan))
+                                state.Control <- CBlock []
+                                state.CurrentSpan <- nextStmtSpan state.Control state.Kont contSpan
+                                boundaryReached <- true
+                            | other ->
+                                fault <-
+                                    Some (
+                                        Diagnostic.runtime
+                                            DiagnosticCodes.TypeError
+                                            (sprintf "A condição de guarda em 'continue se' exige um valor lógico (Bool), mas recebeu %s." (typeName other))
+                                            contSpan
+                                            (Some "Use uma comparação (ex.: 'x == 0') ou valor 'verdadeiro'/'falso' na condição de guarda.")
+                                    )
                         | KConst (name, sp) :: rest ->
                             state.Kont <- rest
                             let topFrame = List.head state.CallStack
@@ -645,66 +920,54 @@ module Machine =
                                 state.Control <- CBlock []
                                 state.CurrentSpan <- nextStmtSpan state.Control state.Kont sp
                                 boundaryReached <- true
-                        | KAssign (name, op, sp) :: rest ->
+                        | KAssignCompound (cid, binOp, sp) :: rest ->
                             state.Kont <- rest
-                            let topFrame = List.head state.CallStack
-                            match compoundToBinOp op with
-                            | Some binOp ->
-                                match lookupVar state.CallStack name with
-                                | None ->
-                                    fault <-
-                                        Some (
-                                            Diagnostic.runtime
-                                                DiagnosticCodes.UndefinedVariable
-                                                (sprintf "Variável '%s' não foi definida." name)
-                                                sp
-                                                (Some (sprintf "Inicialize '%s' antes de usar atribuição composta." name))
-                                        )
-                                | Some cid ->
-                                    match state.Memory.Read(cid, sp) with
-                                    | Error diag -> fault <- Some diag
-                                    | Ok curVal ->
-                                        match evalBinaryOp binOp curVal value sp with
-                                        | Error diag -> fault <- Some diag
-                                        | Ok computed ->
-                                            match state.Memory.Write(cid, computed, sp) with
-                                            | Error diag -> fault <- Some diag
-                                            | Ok oldVal ->
-                                                state.Metrics <- { state.Metrics with Operations = state.Metrics.Operations + 1L; Writes = state.Metrics.Writes + 1L; Steps = state.Metrics.Steps + 1L }
-                                                events.Add(CellWritten (cid, oldVal, computed))
-                                                state.StepCount <- state.StepCount + 1
-                                                events.Add(StepCompleted (state.StepCount, sp))
-                                                state.Control <- CBlock []
-                                                state.CurrentSpan <- nextStmtSpan state.Control state.Kont sp
-                                                boundaryReached <- true
-                            | None ->
-                                match topFrame.Locals.TryGetValue(name) with
-                                | true, existingId ->
-                                    match state.Memory.Write(existingId, value, sp) with
+                            match state.Memory.Read(cid, sp) with
+                            | Error diag -> fault <- Some diag
+                            | Ok curVal ->
+                                match evalBinaryOp binOp curVal value sp with
+                                | Error diag -> fault <- Some diag
+                                | Ok computed ->
+                                    match state.Memory.Write(cid, computed, sp) with
                                     | Error diag -> fault <- Some diag
                                     | Ok oldVal ->
-                                        state.Metrics <- { state.Metrics with Writes = state.Metrics.Writes + 1L; Steps = state.Metrics.Steps + 1L }
-                                        events.Add(CellWritten (existingId, oldVal, value))
+                                        state.Metrics <- { state.Metrics with Operations = state.Metrics.Operations + 1L; Writes = state.Metrics.Writes + 1L; Steps = state.Metrics.Steps + 1L }
+                                        events.Add(CellWritten (cid, oldVal, computed))
                                         state.StepCount <- state.StepCount + 1
                                         events.Add(StepCompleted (state.StepCount, sp))
                                         state.Control <- CBlock []
                                         state.CurrentSpan <- nextStmtSpan state.Control state.Kont sp
                                         boundaryReached <- true
-                                | false, _ ->
-                                    let origin, lifetime =
-                                        if topFrame.Id = FrameId 0 then
-                                            GlobalVar name, Global
-                                        else
-                                            LocalVar (topFrame.Id, name), StackFrame topFrame.Id
-                                    let cell = state.Memory.Allocate(value, false, origin, lifetime)
-                                    topFrame.Locals[name] <- cell.Id
-                                    state.Metrics <- { state.Metrics with Allocations = state.Metrics.Allocations + 1L; Steps = state.Metrics.Steps + 1L }
-                                    events.Add(CellAllocated (cell.Id, origin, value))
+                        | KAssign (name, sp) :: rest ->
+                            state.Kont <- rest
+                            let topFrame = List.head state.CallStack
+                            match topFrame.Locals.TryGetValue(name) with
+                            | true, existingId ->
+                                match state.Memory.Write(existingId, value, sp) with
+                                | Error diag -> fault <- Some diag
+                                | Ok oldVal ->
+                                    state.Metrics <- { state.Metrics with Writes = state.Metrics.Writes + 1L; Steps = state.Metrics.Steps + 1L }
+                                    events.Add(CellWritten (existingId, oldVal, value))
                                     state.StepCount <- state.StepCount + 1
                                     events.Add(StepCompleted (state.StepCount, sp))
                                     state.Control <- CBlock []
                                     state.CurrentSpan <- nextStmtSpan state.Control state.Kont sp
                                     boundaryReached <- true
+                            | false, _ ->
+                                let origin, lifetime =
+                                    if topFrame.Id = FrameId 0 then
+                                        GlobalVar name, Global
+                                    else
+                                        LocalVar (topFrame.Id, name), StackFrame topFrame.Id
+                                let cell = state.Memory.Allocate(value, false, origin, lifetime)
+                                topFrame.Locals[name] <- cell.Id
+                                state.Metrics <- { state.Metrics with Allocations = state.Metrics.Allocations + 1L; Steps = state.Metrics.Steps + 1L }
+                                events.Add(CellAllocated (cell.Id, origin, value))
+                                state.StepCount <- state.StepCount + 1
+                                events.Add(StepCompleted (state.StepCount, sp))
+                                state.Control <- CBlock []
+                                state.CurrentSpan <- nextStmtSpan state.Control state.Kont sp
+                                boundaryReached <- true
                         | KDropExpr sp :: rest ->
                             state.Kont <- rest
                             state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }

@@ -23,6 +23,7 @@
     <Compile Include="ParserTests.fs" />
     <Compile Include="MemoryTests.fs" />
     <Compile Include="MachineTests.fs" />
+    <Compile Include="ControlFlowTests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
 </Project>
