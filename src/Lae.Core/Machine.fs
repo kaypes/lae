@@ -81,6 +81,10 @@ module Machine =
         | KIfCond of body: Stmt list * remainingBranches: (Expr * Stmt list * SourceSpan) list * elseBranch: Stmt list option * span: SourceSpan
         | KWhileCond of cond: Expr * body: Stmt list * span: SourceSpan
         | KWhileLoop of cond: Expr * body: Stmt list * span: SourceSpan
+        | KForRangeStart of varName: string * endExpr: Expr * stepExpr: Expr option * body: Stmt list * span: SourceSpan
+        | KForRangeEnd of varName: string * startVal: int64 * stepExpr: Expr option * body: Stmt list * span: SourceSpan
+        | KForRangeStep of varName: string * startVal: int64 * endVal: int64 * body: Stmt list * span: SourceSpan
+        | KForRangeLoop of varName: string * nextVal: int64 * endVal: int64 * stepVal: int64 * body: Stmt list * span: SourceSpan
         | KCallArgs of calleeName: string * evaluatedRev: EvaluatedArg list * remaining: CallArg list * span: SourceSpan
         | KReturnVal of span: SourceSpan
         | KReturnFrame of functionName: string * frameId: FrameId * callSpan: SourceSpan
@@ -116,6 +120,7 @@ module Machine =
             |> List.tryPick (function
                 | KSeq (s :: _) -> Some (Stmt.span s)
                 | KWhileLoop (_, _, whileSpan) -> Some whileSpan
+                | KForRangeLoop (_, _, _, _, _, forSpan) -> Some forSpan
                 | KReturnFrame (_, _, callSpan) -> Some callSpan
                 | _ -> None)
             |> Option.defaultValue fallback
@@ -151,6 +156,31 @@ module Machine =
         | BinOp.Gt
         | BinOp.GtEq -> true
         | _ -> false
+
+    let private rangeContinues (current: int64) (endVal: int64) (stepVal: int64) : bool =
+        if stepVal > 0L then current <= endVal else current >= endVal
+
+    let private requireExactInt64 (value: Value) (label: string) (span: SourceSpan) : Result<int64, Diagnostic> =
+        match value with
+        | VNum n ->
+            if isExactInteger n && n >= -9223372036854775808.0 && n < 9223372036854775808.0 then
+                Ok (int64 n)
+            else
+                Error (
+                    Diagnostic.runtime
+                        DiagnosticCodes.IntegerRequired
+                        (sprintf "O %s do intervalo em 'para' exige um número inteiro exato, mas recebeu %s." label (formatValue (VNum n)))
+                        span
+                        (Some "Use valores inteiros nos limites e no 'passo' do laço 'para'.")
+                )
+        | other ->
+            Error (
+                Diagnostic.runtime
+                    DiagnosticCodes.TypeError
+                    (sprintf "O %s do intervalo em 'para' exige um número (Num), mas recebeu %s." label (typeName other))
+                    span
+                    (Some "Forneça expressões numéricas inteiras para o intervalo e o 'passo'.")
+            )
 
     let private bindCallArgs
         (calleeName: string)
@@ -313,6 +343,45 @@ module Machine =
                     state.CurrentSpan <- nextStmtSpan state.Control state.Kont callSpan
                     boundaryReached <- true
 
+            let enterForRangeIteration
+                (varName: string)
+                (currentVal: int64)
+                (endVal: int64)
+                (stepVal: int64)
+                (body: Stmt list)
+                (forSpan: SourceSpan) =
+                if rangeContinues currentVal endVal stepVal then
+                    let topFrame = List.head state.CallStack
+                    let numVal = VNum (float currentVal)
+                    match topFrame.Locals.TryGetValue(varName) with
+                    | true, existingId ->
+                        match state.Memory.Write(existingId, numVal, forSpan) with
+                        | Error diag -> fault <- Some diag
+                        | Ok oldVal ->
+                            state.Metrics <- { state.Metrics with Writes = state.Metrics.Writes + 1L }
+                            events.Add(CellWritten (existingId, oldVal, numVal))
+                            state.Kont <- KForRangeLoop (varName, currentVal + stepVal, endVal, stepVal, body, forSpan) :: state.Kont
+                            state.Control <- CBlock body
+                    | false, _ ->
+                        let origin, lifetime =
+                            if topFrame.Id = FrameId 0 then
+                                GlobalVar varName, Global
+                            else
+                                LocalVar (topFrame.Id, varName), StackFrame topFrame.Id
+                        let cell = state.Memory.Allocate(numVal, false, origin, lifetime)
+                        topFrame.Locals[varName] <- cell.Id
+                        state.Metrics <- { state.Metrics with Allocations = state.Metrics.Allocations + 1L }
+                        events.Add(CellAllocated (cell.Id, origin, numVal))
+                        state.Kont <- KForRangeLoop (varName, currentVal + stepVal, endVal, stepVal, body, forSpan) :: state.Kont
+                        state.Control <- CBlock body
+                else
+                    state.StepCount <- state.StepCount + 1
+                    state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                    events.Add(StepCompleted (state.StepCount, forSpan))
+                    state.Control <- CBlock []
+                    state.CurrentSpan <- nextStmtSpan state.Control state.Kont forSpan
+                    boundaryReached <- true
+
             let unwindBreak (breakSpan: SourceSpan) =
                 let mutable foundLoop = false
                 let mutable hitBoundary = false
@@ -323,7 +392,8 @@ module Machine =
                         hitBoundary <- true
                     | KReturnFrame _ :: _ ->
                         hitBoundary <- true
-                    | KWhileLoop _ :: tail ->
+                    | KWhileLoop _ :: tail
+                    | KForRangeLoop _ :: tail ->
                         foundLoop <- true
                         remainingKont <- tail
                     | _ :: tail ->
@@ -348,22 +418,25 @@ module Machine =
                     boundaryReached <- true
 
             let unwindContinue (contSpan: SourceSpan) =
-                let mutable foundWhile: (Expr * Stmt list * SourceSpan) option = None
+                let mutable foundLoop: Choice<Expr * Stmt list * SourceSpan, string * int64 * int64 * int64 * Stmt list * SourceSpan> option = None
                 let mutable hitBoundary = false
                 let mutable remainingKont = state.Kont
-                while foundWhile.IsNone && not hitBoundary do
+                while foundLoop.IsNone && not hitBoundary do
                     match remainingKont with
                     | [] ->
                         hitBoundary <- true
                     | KReturnFrame _ :: _ ->
                         hitBoundary <- true
                     | KWhileLoop (condExpr, body, whileSpan) :: tail ->
-                        foundWhile <- Some (condExpr, body, whileSpan)
+                        foundLoop <- Some (Choice1Of2 (condExpr, body, whileSpan))
+                        remainingKont <- tail
+                    | KForRangeLoop (varName, nextVal, endVal, stepVal, body, forSpan) :: tail ->
+                        foundLoop <- Some (Choice2Of2 (varName, nextVal, endVal, stepVal, body, forSpan))
                         remainingKont <- tail
                     | _ :: tail ->
                         remainingKont <- tail
 
-                match foundWhile with
+                match foundLoop with
                 | None ->
                     fault <-
                         Some (
@@ -373,13 +446,21 @@ module Machine =
                                 contSpan
                                 (Some "Mova a instrução 'continue' para dentro de um laço na mesma função.")
                         )
-                | Some (condExpr, body, whileSpan) ->
+                | Some (Choice1Of2 (condExpr, body, whileSpan)) ->
                     state.Kont <- KWhileCond (condExpr, body, whileSpan) :: remainingKont
                     state.StepCount <- state.StepCount + 1
                     state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
                     events.Add(StepCompleted (state.StepCount, contSpan))
                     state.Control <- CExpr condExpr
                     state.CurrentSpan <- whileSpan
+                    boundaryReached <- true
+                | Some (Choice2Of2 (varName, nextVal, endVal, stepVal, body, forSpan)) ->
+                    state.Kont <- KForRangeLoop (varName, nextVal, endVal, stepVal, body, forSpan) :: remainingKont
+                    state.StepCount <- state.StepCount + 1
+                    state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                    events.Add(StepCompleted (state.StepCount, contSpan))
+                    state.Control <- CBlock []
+                    state.CurrentSpan <- forSpan
                     boundaryReached <- true
 
             let invokeCallee (calleeName: string) (evalArgs: EvaluatedArg list) (callSpan: SourceSpan) =
@@ -484,6 +565,10 @@ module Machine =
                             state.Kont <- KWhileCond (condExpr, body, whileSpan) :: tail
                             state.CurrentSpan <- whileSpan
                             state.Control <- CExpr condExpr
+                        | KForRangeLoop (varName, nextVal, endVal, stepVal, body, forSpan) :: tail ->
+                            state.Kont <- tail
+                            state.CurrentSpan <- forSpan
+                            enterForRangeIteration varName nextVal endVal stepVal body forSpan
                         | KReturnFrame (_, _, callSpan) :: _ ->
                             // Implicit return nulo when falling off end of function body
                             popReturnFrame VNull callSpan
@@ -563,6 +648,9 @@ module Machine =
                         | SWhile (condExpr, body, whileSpan) ->
                             state.Kont <- KWhileCond (condExpr, body, whileSpan) :: state.Kont
                             state.Control <- CExpr condExpr
+                        | SForRange (varName, startExpr, endExpr, stepExprOpt, body, forSpan) ->
+                            state.Kont <- KForRangeStart (varName, endExpr, stepExprOpt, body, forSpan) :: state.Kont
+                            state.Control <- CExpr startExpr
                         | SFuncDecl (name, parameters, _returnType, body, fnSpan) ->
                             state.Functions[name] <-
                                 { Name = name
@@ -799,6 +887,43 @@ module Machine =
                             state.Kont <- KWhileCond (condExpr, body, whileSpan) :: rest
                             state.CurrentSpan <- whileSpan
                             state.Control <- CExpr condExpr
+                        | KForRangeStart (varName, endExpr, stepExprOpt, body, forSpan) :: rest ->
+                            state.Kont <- rest
+                            match requireExactInt64 value "limite inicial" forSpan with
+                            | Error diag -> fault <- Some diag
+                            | Ok startVal ->
+                                state.Kont <- KForRangeEnd (varName, startVal, stepExprOpt, body, forSpan) :: state.Kont
+                                state.Control <- CExpr endExpr
+                        | KForRangeEnd (varName, startVal, stepExprOpt, body, forSpan) :: rest ->
+                            state.Kont <- rest
+                            match requireExactInt64 value "limite final" forSpan with
+                            | Error diag -> fault <- Some diag
+                            | Ok endVal ->
+                                match stepExprOpt with
+                                | Some stepExpr ->
+                                    state.Kont <- KForRangeStep (varName, startVal, endVal, body, forSpan) :: state.Kont
+                                    state.Control <- CExpr stepExpr
+                                | None ->
+                                    enterForRangeIteration varName startVal endVal 1L body forSpan
+                        | KForRangeStep (varName, startVal, endVal, body, forSpan) :: rest ->
+                            state.Kont <- rest
+                            match requireExactInt64 value "passo" forSpan with
+                            | Error diag -> fault <- Some diag
+                            | Ok 0L ->
+                                fault <-
+                                    Some (
+                                        Diagnostic.runtime
+                                            DiagnosticCodes.ZeroStep
+                                            "O 'passo' do laço 'para' não pode ser zero."
+                                            forSpan
+                                            (Some "Use um passo positivo (ex.: 'passo 1') ou negativo (ex.: 'passo -1').")
+                                    )
+                            | Ok stepVal ->
+                                enterForRangeIteration varName startVal endVal stepVal body forSpan
+                        | KForRangeLoop (varName, nextVal, endVal, stepVal, body, forSpan) :: rest ->
+                            state.Kont <- rest
+                            state.CurrentSpan <- forSpan
+                            enterForRangeIteration varName nextVal endVal stepVal body forSpan
                         | KCallArgs (calleeName, evalRev, remaining, sp) :: rest ->
                             match remaining with
                             | [] ->

@@ -243,4 +243,108 @@ let controlFlowTests =
 
             let dGuardCont = runFault "enquanto verdadeiro:\n    continue se \"sim\"\n"
             Expect.equal dGuardCont.Code DiagnosticCodes.TypeError "Guarda não booleana em continue se -> LAE3002"
+
+        testCase "EXEC-03: Inclusive para ranges (ascending, descending, single-element, and empty without binding)" <| fun () ->
+            let src =
+                "soma_asc = 0\n" +
+                "cont_asc = 0\n" +
+                "para i em 0..3:\n" +
+                "    soma_asc += i\n" +
+                "    cont_asc += 1\n" +
+                "\n" +
+                "soma_desc = 0\n" +
+                "cont_desc = 0\n" +
+                "para j em 5..1 passo -2:\n" +
+                "    soma_desc += j\n" +
+                "    cont_desc += 1\n" +
+                "\n" +
+                "soma_um = 0\n" +
+                "para k em 3..3:\n" +
+                "    soma_um += k\n" +
+                "\n" +
+                "cont_vazio1 = 0\n" +
+                "para v1 em 0..-1:\n" +
+                "    cont_vazio1 += 1\n" +
+                "\n" +
+                "cont_vazio2 = 0\n" +
+                "para v2 em 1..5 passo -1:\n" +
+                "    cont_vazio2 += 1\n"
+            let s = runOk src
+            Expect.equal (getGlobalVar s "soma_asc") (VNum 6.0) "0 + 1 + 2 + 3 == 6"
+            Expect.equal (getGlobalVar s "cont_asc") (VNum 4.0) "0..3 executa 4 iterações"
+            Expect.equal (getGlobalVar s "i") (VNum 3.0) "i permanece visível no frame envolvente após laço"
+            Expect.equal (getGlobalVar s "soma_desc") (VNum 9.0) "5 + 3 + 1 == 9"
+            Expect.equal (getGlobalVar s "cont_desc") (VNum 3.0) "5..1 passo -2 executa 3 iterações"
+            Expect.equal (getGlobalVar s "soma_um") (VNum 3.0) "3..3 executa 1 iteração com k == 3"
+            Expect.equal (getGlobalVar s "cont_vazio1") (VNum 0.0) "0..-1 executa 0 iterações"
+            Expect.equal (getGlobalVar s "cont_vazio2") (VNum 0.0) "1..5 passo -1 executa 0 iterações"
+            Expect.isFalse (hasGlobalVar s "v1") "0..-1 não deve vincular v1 em Locals"
+            Expect.isFalse (hasGlobalVar s "v2") "1..5 passo -1 não deve vincular v2 em Locals"
+
+        testCase "EXEC-03: Bounds and step evaluated once; body mutation of loop var does not alter sequence" <| fun () ->
+            let output = ResizeArray<string>()
+            let src =
+                "func inicio():\n" +
+                "    imprima(\"ini\")\n" +
+                "    retorna 1\n" +
+                "func fim():\n" +
+                "    imprima(\"fim\")\n" +
+                "    retorna 5\n" +
+                "func passo_fn():\n" +
+                "    imprima(\"passo\")\n" +
+                "    retorna 2\n" +
+                "\n" +
+                "soma = 0\n" +
+                "para i em inicio()..fim() passo passo_fn():\n" +
+                "    soma += i\n" +
+                "    i = 999\n"
+            let s = createOk src (Some (fun line -> output.Add(line)))
+            let _ = s.RunToEnd(CancellationToken.None)
+            Expect.equal s.Status ExecutionStatus.Completed "Deve completar sem erro"
+            Expect.equal (List.ofSeq output) [ "ini"; "fim"; "passo" ] "Limites e passo devem ser avaliados exatamente uma vez antes da iteração"
+            Expect.equal (getGlobalVar s "soma") (VNum 9.0) "Mutação i = 999 no corpo não altera sequência 1, 3, 5 (soma == 9)"
+
+        testCase "EXEC-03: pare and continue (unguarded and guarded) inside para loops" <| fun () ->
+            let src =
+                "soma = 0\n" +
+                "para i em 1..10:\n" +
+                "    continue se i % 2 == 0\n" +
+                "    pare se i > 7\n" +
+                "    soma += i\n" +
+                "\n" +
+                "soma2 = 0\n" +
+                "para j em 1..5:\n" +
+                "    se j == 3:\n" +
+                "        continue\n" +
+                "    se j == 5:\n" +
+                "        pare\n" +
+                "    soma2 += j\n"
+            let s = runOk src
+            Expect.equal (getGlobalVar s "soma") (VNum 16.0) "1 + 3 + 5 + 7 == 16"
+            Expect.equal (getGlobalVar s "soma2") (VNum 7.0) "1 + 2 + 4 == 7"
+
+        testCase "EXEC-03: Validation errors — const loop var (LAE3004), non-integer (LAE3006), non-numeric (LAE3002), passo 0 (LAE3007)" <| fun () ->
+            let dConst = runFault "const i = 0\npara i em 1..3:\n    x = i\n"
+            Expect.equal dConst.Code DiagnosticCodes.ConstReassignment "const i + para i -> LAE3004"
+
+            let dFloatStart = runFault "para i em 0.5..3:\n    x = i\n"
+            Expect.equal dFloatStart.Code DiagnosticCodes.IntegerRequired "Limite inicial float -> LAE3006"
+
+            let dFloatEnd = runFault "para i em 1..3.5:\n    x = i\n"
+            Expect.equal dFloatEnd.Code DiagnosticCodes.IntegerRequired "Limite final float -> LAE3006"
+
+            let dFloatStep = runFault "para i em 1..5 passo 0.5:\n    x = i\n"
+            Expect.equal dFloatStep.Code DiagnosticCodes.IntegerRequired "Passo float -> LAE3006"
+
+            let dStrStart = runFault "para i em \"a\"..3:\n    x = i\n"
+            Expect.equal dStrStart.Code DiagnosticCodes.TypeError "Limite inicial string -> LAE3002"
+
+            let dStrEnd = runFault "para i em 1..\"b\":\n    x = i\n"
+            Expect.equal dStrEnd.Code DiagnosticCodes.TypeError "Limite final string -> LAE3002"
+
+            let dBoolStep = runFault "para i em 1..5 passo verdadeiro:\n    x = i\n"
+            Expect.equal dBoolStep.Code DiagnosticCodes.TypeError "Passo bool -> LAE3002"
+
+            let dZeroStep = runFault "para i em 1..5 passo 0:\n    x = i\n"
+            Expect.equal dZeroStep.Code DiagnosticCodes.ZeroStep "passo 0 -> LAE3007"
     ]
