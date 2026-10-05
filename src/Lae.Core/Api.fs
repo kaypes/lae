@@ -210,14 +210,28 @@ module Api =
             state.PauseRequested <- false
             this.runLoop ct true
 
+    type ExecutionOptions =
+        { OutputSink: BuiltinOutputSink option
+          Limits: ExecutionLimits }
+
+    [<RequireQualifiedAccess>]
+    module ExecutionOptions =
+        let defaults: ExecutionOptions =
+            { OutputSink = None
+              Limits = ExecutionLimits.defaultLimits }
+
     [<RequireQualifiedAccess>]
     module LaeEngine =
 
-        /// Parses source fail-fast and creates an ExecutionSession positioned at Snapshot 0.
-        let createSession (source: string) (outputSink: BuiltinOutputSink option) : Result<ExecutionSession, Diagnostic> =
+        /// Parses source fail-fast and creates an ExecutionSession with explicit options positioned at Snapshot 0.
+        let createSessionWithOptions (source: string) (options: ExecutionOptions) : Result<ExecutionSession, Diagnostic> =
             match Parser.parse source with
             | Error diag -> Error diag
             | Ok program ->
-                let builtins = { OutputSink = outputSink }
-                let state = Machine.create program builtins ExecutionLimits.defaultLimits
+                let builtins = { OutputSink = options.OutputSink }
+                let state = Machine.create program builtins options.Limits
                 Ok (ExecutionSession(state))
+
+        /// Parses source fail-fast and creates an ExecutionSession positioned at Snapshot 0.
+        let createSession (source: string) (outputSink: BuiltinOutputSink option) : Result<ExecutionSession, Diagnostic> =
+            createSessionWithOptions source { ExecutionOptions.defaults with OutputSink = outputSink }

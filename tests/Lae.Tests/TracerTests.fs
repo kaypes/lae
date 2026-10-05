@@ -4,6 +4,7 @@ open System.Threading
 open Expecto
 open Lae.Core.Diagnostics
 open Lae.Core.Memory
+open Lae.Core.Metrics
 open Lae.Core.Machine
 open Lae.Core.Api
 
@@ -106,5 +107,163 @@ let tracerTests =
             Expect.equal resVal (VNum 15.0) "soma(5) deve retornar 15"
             Expect.equal xVal (VString "dinamico") "TypeAnnotation não deve impor checagem de tipo em runtime"
             Expect.equal yVal VNull "Atribuir nulo a variável anotada deve executar sem erro"
+        )
+
+        testCase "TRACE-04: ExecutionLimits.defaultLimits is finite and ExecutionLimits.unlimited opts out" (fun () ->
+            Expect.equal ExecutionLimits.defaultLimits.MaxSteps (Some 100_000) "defaultLimits.MaxSteps deve ser Some 100_000"
+            Expect.equal ExecutionLimits.defaultLimits.MaxCallDepth (Some 256) "defaultLimits.MaxCallDepth deve ser Some 256"
+            Expect.equal ExecutionLimits.unlimited.MaxSteps None "unlimited.MaxSteps deve ser None"
+            Expect.equal ExecutionLimits.unlimited.MaxCallDepth None "unlimited.MaxCallDepth deve ser None"
+            Expect.isNone ExecutionOptions.defaults.OutputSink "ExecutionOptions.defaults.OutputSink deve ser None"
+            Expect.equal ExecutionOptions.defaults.Limits ExecutionLimits.defaultLimits "ExecutionOptions.defaults.Limits deve usar defaultLimits"
+        )
+
+        testCase "TRACE-04: Infinite loop halts deterministically at MaxSteps with LAE3008 preserving Output, Frames, Cells, and History" (fun () ->
+            let sinkLines = ResizeArray<string>()
+            let src =
+                "i = 0\n" +
+                "imprima(\"inicio\")\n" +
+                "enquanto verdadeiro:\n" +
+                "    i += 1\n" +
+                "    imprima(i)\n"
+            let opts: ExecutionOptions =
+                { OutputSink = Some (fun s -> sinkLines.Add(s))
+                  Limits = { MaxSteps = Some 12; MaxCallDepth = Some 10 } }
+            let session =
+                match LaeEngine.createSessionWithOptions src opts with
+                | Ok s -> s
+                | Error d -> failtestf "Esperava sessão válida, obteve %A" d
+
+            match session.RunToEnd(CancellationToken.None) with
+            | Failed (diag, _) ->
+                Expect.equal diag.Code DiagnosticCodes.MaxStepsExceeded "Deve falhar com LAE3008"
+                Expect.equal diag.Category Runtime "Categoria deve ser Runtime"
+                Expect.isSome diag.Hint "Deve incluir dica didática em PT-BR"
+                Expect.equal session.Status (ExecutionStatus.Faulted diag) "Status da sessão deve ser Faulted diag"
+                Expect.equal session.CurrentSnapshot.Status (ExecutionStatus.Faulted diag) "CurrentSnapshot.Status deve ser Faulted diag"
+
+                // Output preserved in both sink and Faulted snapshot
+                Expect.isGreaterThan session.CurrentSnapshot.Output.Length 1 "Saída capturada antes da falha deve ser preservada no snapshot"
+                Expect.equal session.CurrentSnapshot.Output[0] "inicio" "Primeira linha de saída deve ser 'inicio'"
+                Expect.equal (List.ofSeq sinkLines) session.CurrentSnapshot.Output "OutputSink e Snapshot.Output devem coincidir"
+
+                // Frames and Cells preserved
+                let globalFrame = session.CurrentSnapshot.Frames |> List.last
+                Expect.isTrue (globalFrame.Variables.ContainsKey("i")) "Variável 'i' deve ser preservada no frame global"
+                let iVal = session.CurrentSnapshot.Cells[globalFrame.Variables["i"]].Value
+                match iVal with
+                | VNum n -> Expect.isGreaterThan n 0.0 "Valor de 'i' acumulado antes da falha deve ser > 0"
+                | other -> failtestf "Esperava VNum para 'i', obteve %A" other
+
+                // Faulted event emitted
+                let hasFaultedEvent =
+                    session.Events
+                    |> Seq.exists (function ExecutionEvent.Faulted d -> d.Code = DiagnosticCodes.MaxStepsExceeded | _ -> false)
+                Expect.isTrue hasFaultedEvent "ExecutionEvent.Faulted com LAE3008 deve ser emitido"
+
+                // SnapshotHistory preserved and navigable via StepBack and Seek
+                let totalSnaps = session.History.Count
+                Expect.isGreaterThan totalSnaps 3 "SnapshotHistory deve preservar todos os snapshots anteriores mais o snapshot Faulted"
+                let prevSnap = session.StepBack()
+                Expect.notEqual prevSnap.Status (ExecutionStatus.Faulted diag) "Snapshot anterior ao Faulted não deve estar Faulted"
+                let snap0 = session.Seek(0)
+                Expect.equal snap0.StepIndex 0 "Seek(0) deve navegar até Snapshot 0"
+                Expect.isEmpty snap0.Output "Snapshot 0 permanece intacto sem saída"
+            | other ->
+                failtestf "Esperava Failed LAE3008, obteve %A" other
+        )
+
+        testCase "TRACE-04: Infinite 'enquanto verdadeiro: continue' cannot starve MaxSteps and halts with LAE3008" (fun () ->
+            let src =
+                "enquanto verdadeiro:\n" +
+                "    continue\n"
+            let opts: ExecutionOptions =
+                { OutputSink = None
+                  Limits = { MaxSteps = Some 15; MaxCallDepth = Some 10 } }
+            let session =
+                match LaeEngine.createSessionWithOptions src opts with
+                | Ok s -> s
+                | Error d -> failtestf "Esperava sessão válida, obteve %A" d
+
+            match session.RunToEnd(CancellationToken.None) with
+            | Failed (diag, _) ->
+                Expect.equal diag.Code DiagnosticCodes.MaxStepsExceeded "continue infinito deve falhar com LAE3008"
+                Expect.equal session.CurrentSnapshot.StepIndex 15 "Deve parar exatamente em MaxSteps = 15"
+            | other ->
+                failtestf "Esperava Failed LAE3008, obteve %A" other
+        )
+
+        testCase "TRACE-04: MaxCallDepth exact boundary allows depth N and faults on N + 1 with LAE3009 preserving stack, output, and history" (fun () ->
+            let src =
+                "func desce(n: Num) -> Num:\n" +
+                "    imprima(n)\n" +
+                "    retorna 0 se n <= 1\n" +
+                "    retorna 1 + desce(n - 1)\n" +
+                "r = desce(5)\n"
+            let opts: ExecutionOptions =
+                { OutputSink = None
+                  Limits = { MaxSteps = Some 10_000; MaxCallDepth = Some 5 } }
+
+            // Exactly 5 active function frames (+ <global> = 6 frames) must succeed
+            let okSession =
+                match LaeEngine.createSessionWithOptions src opts with
+                | Ok s -> s
+                | Error d -> failtestf "Esperava sessão válida, obteve %A" d
+            let _ = okSession.RunToEnd(CancellationToken.None)
+            Expect.equal okSession.Status ExecutionStatus.Completed "5 chamadas aninhadas devem completar com MaxCallDepth = Some 5"
+            let okGlobal = okSession.CurrentSnapshot.Frames |> List.last
+            Expect.equal okSession.CurrentSnapshot.Cells[okGlobal.Variables["r"]].Value (VNum 4.0) "desce(5) deve retornar 4"
+
+            // 6th active call must fault with LAE3009
+            let failSrc =
+                "func desce(n: Num) -> Num:\n" +
+                "    imprima(n)\n" +
+                "    retorna 0 se n <= 1\n" +
+                "    retorna 1 + desce(n - 1)\n" +
+                "r = desce(6)\n"
+            let failSession =
+                match LaeEngine.createSessionWithOptions failSrc opts with
+                | Ok s -> s
+                | Error d -> failtestf "Esperava sessão válida, obteve %A" d
+
+            match failSession.RunToEnd(CancellationToken.None) with
+            | Failed (diag, _) ->
+                Expect.equal diag.Code DiagnosticCodes.MaxCallDepthExceeded "6ª chamada deve falhar com LAE3009"
+                Expect.stringContains diag.Message "5" "Mensagem PT-BR deve mencionar o limite configurado (5)"
+                Expect.equal failSession.CurrentSnapshot.Status (ExecutionStatus.Faulted diag) "CurrentSnapshot deve registrar Faulted"
+                // 5 active 'desce' frames + 1 '<global>' frame = 6 frames preserved
+                Expect.equal failSession.CurrentSnapshot.Frames.Length 6 "Pilha de chamadas (5 ativos + <global>) deve ser preservada"
+                Expect.equal failSession.CurrentSnapshot.Output [ "6"; "5"; "4"; "3"; "2" ] "Saídas antes da falha devem ser preservadas"
+                let hasFaultedEvent =
+                    failSession.Events
+                    |> Seq.exists (function ExecutionEvent.Faulted d -> d.Code = DiagnosticCodes.MaxCallDepthExceeded | _ -> false)
+                Expect.isTrue hasFaultedEvent "ExecutionEvent.Faulted com LAE3009 deve ser emitido"
+                let back = failSession.StepBack()
+                Expect.notEqual back.Status (ExecutionStatus.Faulted diag) "StepBack após LAE3009 deve navegar para snapshot anterior"
+                let snap0 = failSession.Seek(0)
+                Expect.equal snap0.StepIndex 0 "Seek(0) após LAE3009 deve retornar Snapshot 0"
+            | other ->
+                failtestf "Esperava Failed LAE3009, obteve %A" other
+        )
+
+        testCase "TRACE-04: Deep recursion (MaxCallDepth = 500) executes iteratively on heap without StackOverflowException" (fun () ->
+            let src =
+                "func rec(n):\n" +
+                "    retorna rec(n + 1)\n" +
+                "x = rec(1)\n"
+            let opts: ExecutionOptions =
+                { OutputSink = None
+                  Limits = { MaxSteps = Some 50_000; MaxCallDepth = Some 500 } }
+            let session =
+                match LaeEngine.createSessionWithOptions src opts with
+                | Ok s -> s
+                | Error d -> failtestf "Esperava sessão válida, obteve %A" d
+
+            match session.RunToEnd(CancellationToken.None) with
+            | Failed (diag, _) ->
+                Expect.equal diag.Code DiagnosticCodes.MaxCallDepthExceeded "Recursão profunda deve falhar limpo com LAE3009"
+                Expect.equal session.CurrentSnapshot.Frames.Length 501 "Deve preservar 500 frames ativos + <global> sem StackOverflowException"
+            | other ->
+                failtestf "Esperava Failed LAE3009 em profundidade 500, obteve %A" other
         )
     ]

@@ -497,20 +497,17 @@ module Machine =
                         | Error diag ->
                             fault <- Some diag
                         | Ok argVals ->
-                            let depthExceeded =
-                                match state.Limits.MaxCallDepth with
-                                | Some maxDepth -> state.CallStack.Length >= maxDepth
-                                | None -> false
-                            if depthExceeded then
+                            match state.Limits.MaxCallDepth with
+                            | Some maxDepth when state.CallStack.Length - 1 >= maxDepth ->
                                 fault <-
                                     Some (
                                         Diagnostic.runtime
-                                            DiagnosticCodes.UnsupportedOperation
-                                            "Profundidade máxima de chamadas excedida."
+                                            DiagnosticCodes.MaxCallDepthExceeded
+                                            (sprintf "Profundidade máxima de chamadas (%d) excedida ao chamar '%s'." maxDepth calleeName)
                                             callSpan
-                                            (Some "Verifique se há recursão infinita na função.")
+                                            (Some "Verifique se há recursão infinita na função ou aumente o limite de profundidade de chamadas.")
                                     )
-                            else
+                            | _ ->
                                 let frameId = FrameId state.NextFrameId
                                 state.NextFrameId <- state.NextFrameId + 1
                                 let locals = Dictionary<string, CellId>()
@@ -544,7 +541,7 @@ module Machine =
                     fault <-
                         Some (
                             Diagnostic.runtime
-                                DiagnosticCodes.UnsupportedOperation
+                                DiagnosticCodes.MaxStepsExceeded
                                 (sprintf "Limite máximo de %d passos de execução excedido." maxSteps)
                                 state.CurrentSpan
                                 (Some "Verifique se há um laço infinito ou aumente o limite de passos.")

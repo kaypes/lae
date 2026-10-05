@@ -27,5 +27,9 @@ module Metrics =
     [<RequireQualifiedAccess>]
     module ExecutionLimits =
         let defaultLimits: ExecutionLimits =
+            { MaxSteps = Some 100_000
+              MaxCallDepth = Some 256 }
+
+        let unlimited: ExecutionLimits =
             { MaxSteps = None
               MaxCallDepth = None }
