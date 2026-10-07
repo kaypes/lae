@@ -4,6 +4,7 @@ open System.Threading
 open Expecto
 open Lae.Core.Diagnostics
 open Lae.Core.Memory
+open Lae.Core.Metrics
 open Lae.Core.Machine
 open Lae.Core.Api
 
@@ -187,4 +188,69 @@ let machineTests =
             let _ = s.RunToEnd(CancellationToken.None)
             Expect.equal s.Status ExecutionStatus.Completed "Expressão profunda deve completar iterativamente"
             Expect.equal (getGlobalVar s "soma") (VNum 500.0) "Soma de 500 uns deve ser 500"
+
+        testCase "Phase 2 E2E: Typed procedural program with const, recursive guarded retorna, para passo, +=, StepOver/StepOut, StepBack/Seek, and ExecutionOptions" <| fun () ->
+            let src =
+                "const BASE: Num = 1\n" +
+                "func fatorial(n: Num) -> Num:\n" +
+                "    retorna BASE se n <= 1\n" +
+                "    retorna n * fatorial(n - 1)\n" +
+                "soma: Num = 0\n" +
+                "para i em 1..5 passo 2:\n" +
+                "    f: Num = fatorial(n: i)\n" +
+                "    soma += f\n" +
+                "    imprima(i, f)\n"
+
+            let capturedOutput = ResizeArray<string>()
+            let opts: ExecutionOptions =
+                { OutputSink = Some (fun line -> capturedOutput.Add(line))
+                  Limits = { MaxSteps = Some 5_000; MaxCallDepth = Some 32 } }
+
+            let s =
+                match LaeEngine.createSessionWithOptions src opts with
+                | Ok session -> session
+                | Error diag -> failtestf "Falha inesperada ao criar sessão:\n%s" (formatDiagnostic src diag)
+
+            // StepOver top-level setup statements (const BASE, func fatorial, soma = 0)
+            let _ = s.StepOver()
+            let _ = s.StepOver()
+            let _ = s.StepOver()
+            Expect.equal s.CurrentSnapshot.Frames.Length 1 "Deve permanecer em <global> após StepOver inicial"
+
+            // StepInto enters para body and fatorial(n: 1), then StepOut returns to <global>
+            let _ = s.StepInto()
+            Expect.equal s.CurrentSnapshot.Frames.Length 2 "StepInto deve entrar no frame de fatorial"
+            let _ = s.StepOut()
+            Expect.equal s.CurrentSnapshot.Frames.Length 1 "StepOut deve retornar ao frame <global>"
+
+            // Complete execution with RunToEnd
+            let _ = s.RunToEnd(CancellationToken.None)
+            Expect.equal s.Status ExecutionStatus.Completed "Programa procedural Phase 2 deve completar sem erros"
+            Expect.equal (getGlobalVar s "BASE") (VNum 1.0) "const BASE == 1"
+            Expect.equal (getGlobalVar s "soma") (VNum 127.0) "1! + 3! + 5! == 1 + 6 + 120 == 127"
+            Expect.equal (getGlobalVar s "f") (VNum 120.0) "Último fatorial calculado == 120"
+            Expect.equal (getGlobalVar s "i") (VNum 5.0) "Último valor de i == 5"
+
+            let expectedLines = [ "1 1"; "3 6"; "5 120" ]
+            Expect.equal (List.ofSeq capturedOutput) expectedLines "OutputSink deve capturar todas as linhas de imprima"
+            Expect.equal s.CurrentSnapshot.Output expectedLines "Snapshot final deve conter todas as linhas de imprima"
+
+            // Lifecycle events emitted across recursive calls
+            let evts = List.ofSeq s.Events
+            Expect.isTrue (List.exists (function CallEntered ("fatorial", _, _) -> true | _ -> false) evts) "CallEntered para fatorial"
+            Expect.isTrue (List.exists (function CallExited ("fatorial", _, _, _) -> true | _ -> false) evts) "CallExited para fatorial"
+            Expect.isTrue (List.exists (function CellInvalidated _ -> true | _ -> false) evts) "CellInvalidated ao encerrar frames recursivos"
+
+            // History navigation via StepBack and Seek
+            let lastIdx = s.History.Count - 1
+            Expect.isGreaterThan lastIdx 5 "Histórico deve registrar múltiplos snapshots"
+            let backSnap = s.StepBack()
+            Expect.equal backSnap.StepIndex (s.History[lastIdx - 1].StepIndex) "StepBack deve recuar um snapshot"
+            let snap0 = s.Seek(0)
+            Expect.equal snap0.StepIndex 0 "Seek(0) deve retornar Snapshot 0"
+            Expect.isEmpty snap0.Output "Snapshot 0 deve ter saída vazia"
+            Expect.isEmpty (snap0.Frames |> List.last).Variables "Snapshot 0 deve ter 0 variáveis"
+            let snapEnd = s.Seek(lastIdx)
+            let endGlobal = snapEnd.Frames |> List.last
+            Expect.equal snapEnd.Cells[endGlobal.Variables["soma"]].Value (VNum 127.0) "Seek ao final deve preservar soma == 127"
     ]
