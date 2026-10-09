@@ -108,4 +108,213 @@ let memoryTests =
                     match evalBinaryOp BinOp.FloorDiv (VNum a) (VNum b) sp, evalBinaryOp BinOp.Mod (VNum a) (VNum b) sp with
                     | Ok (VNum q), Ok (VNum r) -> a = q * b + r
                     | _ -> false
+
+        testCase "AllocateStruct preserves field order, GetStructFieldCell resolves fields and rejects unknown field with LAE3013" <| fun () ->
+            let store = CellStore()
+            let inst, muts = store.AllocateStruct("No", [ ("valor", VNum 10.0); ("prox", VNull) ])
+            Expect.equal inst.Id (StructId 1) "Primeiro StructId deve ser 1"
+            Expect.equal inst.TypeName "No" "TypeName preservado"
+            Expect.equal inst.FieldOrder [ "valor"; "prox" ] "FieldOrder preserva ordem de declaração"
+            Expect.equal muts.Length 2 "Duas mutações de alocação emitidas"
+
+            match store.GetStructFieldCell(inst.Id, "valor", sp) with
+            | Ok cid ->
+                Expect.equal (store.Read(cid, sp)) (Ok (VNum 10.0)) "Leitura do campo valor"
+                Expect.equal (store.Write(cid, VNum 42.0, sp)) (Ok (VNum 10.0)) "Escrita no campo valor"
+                Expect.equal (store.Read(cid, sp)) (Ok (VNum 42.0)) "Novo valor após escrita"
+            | Error d -> failtestf "Erro inesperado: %A" d
+
+            match store.GetStructFieldCell(inst.Id, "inexistente", sp) with
+            | Error diag ->
+                Expect.equal diag.Code DiagnosticCodes.UndefinedField "Campo indefinido deve emitir LAE3013"
+                Expect.stringContains diag.Message "No" "Mensagem deve citar o nome da estrutura"
+                Expect.stringContains diag.Message "inexistente" "Mensagem deve citar o campo"
+            | Ok cid -> failtestf "Esperava LAE3013, obteve %A" cid
+
+        testCase "Dynamic vectors support Append, Insert (0..count), Remove (0..count-1) and enforce bounds LAE3012" <| fun () ->
+            let store = CellStore()
+            let vec, initMuts = store.AllocateVector([ VNum 10.0; VNum 30.0 ])
+            Expect.equal vec.Id (VectorId 1) "Primeiro VectorId deve ser 1"
+            Expect.equal initMuts.Length 2 "Duas células iniciais alocadas"
+            Expect.equal (store.VectorLength(vec.Id, sp)) (Ok 2) "Tamanho inicial 2"
+
+            // Append
+            match store.VectorAppend(vec.Id, VNum 40.0, sp) with
+            | Ok muts -> Expect.equal muts.Length 1 "Append aloca 1 célula"
+            | Error d -> failtestf "Erro inesperado em Append: %A" d
+            Expect.equal (store.VectorLength(vec.Id, sp)) (Ok 3) "Tamanho após Append é 3"
+
+            // Insert at middle (index 1), start (0), and end (count)
+            match store.VectorInsert(vec.Id, 1, VNum 20.0, sp) with
+            | Ok (_, shifts) -> Expect.equal shifts 2 "Inserir no índice 1 de tamanho 3 desloca 2 elementos"
+            | Error d -> failtestf "Erro inesperado em Insert meio: %A" d
+
+            match store.VectorInsert(vec.Id, 0, VNum 5.0, sp) with
+            | Ok (_, shifts) -> Expect.equal shifts 4 "Inserir no início desloca 4 elementos"
+            | Error d -> failtestf "Erro inesperado em Insert início: %A" d
+
+            match store.VectorInsert(vec.Id, 5, VNum 50.0, sp) with
+            | Ok (_, shifts) -> Expect.equal shifts 0 "Inserir no índice == count desloca 0 elementos"
+            | Error d -> failtestf "Erro inesperado em Insert fim: %A" d
+
+            // Bounds checks for read, insert, remove
+            expectRuntimeError DiagnosticCodes.IndexOutOfBounds (store.GetVectorElementCell(vec.Id, -1, sp))
+            expectRuntimeError DiagnosticCodes.IndexOutOfBounds (store.GetVectorElementCell(vec.Id, 6, sp))
+            expectRuntimeError DiagnosticCodes.IndexOutOfBounds (store.VectorInsert(vec.Id, -1, VNum 0.0, sp))
+            expectRuntimeError DiagnosticCodes.IndexOutOfBounds (store.VectorInsert(vec.Id, 7, VNum 0.0, sp))
+            expectRuntimeError DiagnosticCodes.IndexOutOfBounds (store.VectorRemove(vec.Id, -1, sp))
+            expectRuntimeError DiagnosticCodes.IndexOutOfBounds (store.VectorRemove(vec.Id, 6, sp))
+
+            // Remove start, middle, end
+            match store.VectorRemove(vec.Id, 0, sp) with
+            | Ok (removedVal, _, shifts) ->
+                Expect.equal removedVal (VNum 5.0) "Remove índice 0 retorna 5"
+                Expect.equal shifts 5 "Remover índice 0 de 6 elementos desloca 5"
+            | Error d -> failtestf "Erro inesperado em Remove início: %A" d
+
+            match store.VectorRemove(vec.Id, 2, sp) with
+            | Ok (removedVal, _, shifts) ->
+                Expect.equal removedVal (VNum 30.0) "Remove índice 2 retorna 30"
+                Expect.equal shifts 2 "Remover índice 2 de 5 elementos desloca 2"
+            | Error d -> failtestf "Erro inesperado em Remove meio: %A" d
+
+            match store.VectorRemove(vec.Id, 3, sp) with
+            | Ok (removedVal, _, shifts) ->
+                Expect.equal removedVal (VNum 50.0) "Remove último índice retorna 50"
+                Expect.equal shifts 0 "Remover último elemento desloca 0"
+            | Error d -> failtestf "Erro inesperado em Remove fim: %A" d
+
+        testCase "Specialized LAE3005 messages distinguish escaping stack references and removed vector cells" <| fun () ->
+            let store = CellStore()
+            let localCell = store.Allocate(VNum 7.0, false, LocalVar (FrameId 2, "x"), StackFrame (FrameId 2))
+            store.InvalidateFrame(FrameId 2) |> ignore
+
+            match store.Read(localCell.Id, sp) with
+            | Error diag ->
+                Expect.equal diag.Code DiagnosticCodes.InvalidCellAccess "Código deve permanecer LAE3005"
+                Expect.stringContains diag.Message "referência escapante" "Leitura de célula de pilha invalidada deve mencionar referência escapante"
+                Expect.stringContains diag.Message "x" "Mensagem deve mencionar nome da variável local"
+            | Ok v -> failtestf "Esperava LAE3005, obteve %A" v
+
+            match store.Write(localCell.Id, VNum 8.0, sp) with
+            | Error diag ->
+                Expect.equal diag.Code DiagnosticCodes.InvalidCellAccess "Código deve permanecer LAE3005"
+                Expect.stringContains diag.Message "referência escapante" "Escrita em célula de pilha invalidada deve mencionar referência escapante"
+            | Ok v -> failtestf "Esperava LAE3005, obteve %A" v
+
+            let vec, _ = store.AllocateVector([ VNum 100.0; VNum 200.0 ])
+            let trackedCid =
+                match store.GetVectorElementCell(vec.Id, 0, sp) with
+                | Ok cid -> cid
+                | Error d -> failtestf "Erro inesperado: %A" d
+            store.VectorRemove(vec.Id, 0, sp) |> ignore
+
+            match store.Read(trackedCid, sp) with
+            | Error diag ->
+                Expect.equal diag.Code DiagnosticCodes.InvalidCellAccess "Código deve permanecer LAE3005"
+                Expect.stringContains diag.Message "remover" "Mensagem deve mencionar remoção de elemento de vetor"
+            | Ok v -> failtestf "Esperava LAE3005, obteve %A" v
+
+        testProperty "Vector CellId identity stays stable across random append/insert/remove until its own element is removed" <| fun (ops: (int * int) list) ->
+            let store = CellStore()
+            let vec, _ = store.AllocateVector([ VNum 1.0; VNum 999.0; VNum 3.0 ])
+            let trackedCid =
+                match store.GetVectorElementCell(vec.Id, 1, sp) with
+                | Ok cid -> cid
+                | Error _ -> failwith "unreachable"
+            let mutable trackedIdx = 1
+            let mutable ok = true
+
+            for (kindRaw, posRaw) in ops |> List.truncate 25 do
+                if ok then
+                    let len =
+                        match store.VectorLength(vec.Id, sp) with
+                        | Ok n -> n
+                        | Error _ -> 0
+                    let kind = abs kindRaw % 3
+                    match kind with
+                    | 0 -> // append
+                        match store.VectorAppend(vec.Id, VNum 42.0, sp) with
+                        | Ok _ -> ()
+                        | Error _ -> ok <- false
+                    | 1 -> // insert
+                        let idx = abs posRaw % (len + 1)
+                        match store.VectorInsert(vec.Id, idx, VNum 77.0, sp) with
+                        | Ok _ ->
+                            if idx <= trackedIdx then
+                                trackedIdx <- trackedIdx + 1
+                        | Error _ -> ok <- false
+                    | _ -> // remove an index other than trackedIdx
+                        if len > 1 then
+                            let candidate = abs posRaw % len
+                            let idx = if candidate = trackedIdx then (candidate + 1) % len else candidate
+                            match store.VectorRemove(vec.Id, idx, sp) with
+                            | Ok _ ->
+                                if idx < trackedIdx then
+                                    trackedIdx <- trackedIdx - 1
+                            | Error _ -> ok <- false
+
+                    // Verify tracked cell is still readable with value 999 and sits at trackedIdx
+                    let stillSameVal = store.Read(trackedCid, sp) = Ok (VNum 999.0)
+                    let stillSameCid = store.GetVectorElementCell(vec.Id, trackedIdx, sp) = Ok trackedCid
+                    if not (stillSameVal && stillSameCid) then
+                        ok <- false
+
+            // Finally remove trackedIdx itself and verify LAE3005 with removed-vector message
+            if ok then
+                match store.VectorRemove(vec.Id, trackedIdx, sp) with
+                | Ok (VNum 999.0, _, _) ->
+                    match store.Read(trackedCid, sp) with
+                    | Error diag -> diag.Code = DiagnosticCodes.InvalidCellAccess && diag.Message.Contains("remover")
+                    | Ok _ -> false
+                | _ -> false
+            else
+                false
+
+        testCase "formatValueWithStore handles self-cycles, mutual cycles, cyclic vectors, and shared DAGs without hanging" <| fun () ->
+            let store = CellStore()
+            // Top-level string vs nested string
+            Expect.equal (formatValueWithStore store (VString "ola")) "ola" "String top-level sem aspas"
+
+            // Self-referential struct
+            let a, _ = store.AllocateStruct("No", [ ("valor", VNum 1.0); ("prox", VNull) ])
+            let aProx = store.GetStructFieldCell(a.Id, "prox", sp) |> Result.defaultWith (fun _ -> failwith "err")
+            store.Write(aProx, VStructPtr a.Id, sp) |> ignore
+            let selfFmt = formatValueWithStore store (VStructPtr a.Id)
+            Expect.equal selfFmt "No(valor: 1, prox: <ciclo No#1>)" "Auto-ciclo de estrutura formatado com marcador"
+
+            // Mutual cycle
+            let n1, _ = store.AllocateStruct("No", [ ("valor", VNum 10.0); ("prox", VNull) ])
+            let n2, _ = store.AllocateStruct("No", [ ("valor", VNum 20.0); ("prox", VStructPtr n1.Id) ])
+            let n1Prox = store.GetStructFieldCell(n1.Id, "prox", sp) |> Result.defaultWith (fun _ -> failwith "err")
+            store.Write(n1Prox, VStructPtr n2.Id, sp) |> ignore
+            let mutualFmt = formatValueWithStore store (VStructPtr n1.Id)
+            Expect.equal mutualFmt "No(valor: 10, prox: No(valor: 20, prox: <ciclo No#2>))" "Ciclo mútuo formatado com segurança"
+
+            // Self-referential vector
+            let v, _ = store.AllocateVector([ VNum 1.0; VString "oi" ])
+            let v0 = store.GetVectorElementCell(v.Id, 0, sp) |> Result.defaultWith (fun _ -> failwith "err")
+            store.Write(v0, VVectorRef v.Id, sp) |> ignore
+            let vecFmt = formatValueWithStore store (VVectorRef v.Id)
+            Expect.equal vecFmt "[<ciclo vetor#1>, \"oi\"]" "Vetor auto-referencial formatado com segurança e string aninhada entre aspas"
+
+            // Shared DAG (non-cyclic) should expand both references completely
+            let leaf, _ = store.AllocateStruct("Par", [ ("x", VNum 5.0) ])
+            let dagVec, _ = store.AllocateVector([ VStructPtr leaf.Id; VStructPtr leaf.Id ])
+            let dagFmt = formatValueWithStore store (VVectorRef dagVec.Id)
+            Expect.equal dagFmt "[Par(x: 5), Par(x: 5)]" "Referência compartilhada em DAG não deve ser marcada como ciclo"
+
+        testCase "evalInOp evaluates membership on vectors and strings and rejects invalid containers with LAE3002" <| fun () ->
+            let store = CellStore()
+            let vec, _ = store.AllocateVector([ VNum 1.0; VNum 2.0; VNum 3.0 ])
+            let emptyVec, _ = store.AllocateVector([])
+
+            Expect.equal (evalInOp store (VNum 2.0) (VVectorRef vec.Id) sp) (Ok (VBool true, 2L)) "2.0 encontrado em [1, 2, 3] em 2 comparações"
+            Expect.equal (evalInOp store (VNum 9.0) (VVectorRef vec.Id) sp) (Ok (VBool false, 3L)) "9 não encontrado em [1, 2, 3] em 3 comparações"
+            Expect.equal (evalInOp store (VNum 1.0) (VVectorRef emptyVec.Id) sp) (Ok (VBool false, 0L)) "Vetor vazio faz 0 comparações"
+
+            Expect.equal (evalInOp store (VString "lae") (VString "ola lae!") sp) (Ok (VBool true, 1L)) "Substring encontrada"
+            Expect.equal (evalInOp store (VString "xyz") (VString "ola lae!") sp) (Ok (VBool false, 1L)) "Substring não encontrada"
+            expectRuntimeError DiagnosticCodes.TypeError (evalInOp store (VNum 1.0) (VString "123") sp)
+            expectRuntimeError DiagnosticCodes.TypeError (evalInOp store (VNum 1.0) (VNum 1.0) sp)
     ]

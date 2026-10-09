@@ -78,6 +78,11 @@ module Diagnostics =
         let [<Literal>] MaxStepsExceeded = "LAE3008"
         let [<Literal>] MaxCallDepthExceeded = "LAE3009"
         let [<Literal>] InvalidControlFlow = "LAE3010"
+        let [<Literal>] NullDereference = "LAE3011"
+        let [<Literal>] IndexOutOfBounds = "LAE3012"
+        let [<Literal>] UndefinedField = "LAE3013"
+        let [<Literal>] AssertionFailed = "LAE3014"
+        let [<Literal>] InvalidConversion = "LAE3015"
         let [<Literal>] UnsupportedOperation = "LAE3099"
 
     [<RequireQualifiedAccess>]

@@ -47,6 +47,16 @@ module Memory =
         | Written of cellId: CellId * oldValue: Value * newValue: Value
         | Invalidated of cellId: CellId
 
+    type StructInstance =
+        { Id: StructId
+          TypeName: string
+          FieldOrder: string list
+          Fields: Dictionary<string, CellId> }
+
+    type VectorInstance =
+        { Id: VectorId
+          Elements: ResizeArray<CellId> }
+
     /// Normalizes IEEE 754 -0.0 to +0.0 (D-01).
     let normalizeZero (x: float) : float =
         if x = 0.0 then 0.0 else x
@@ -303,7 +313,40 @@ module Memory =
     /// Unified cell-identity memory store backing stack variables, struct fields, and vector elements (MEM-01).
     type CellStore() =
         let cells = Dictionary<CellId, Cell>()
+        let structs = Dictionary<StructId, StructInstance>()
+        let vectors = Dictionary<VectorId, VectorInstance>()
         let mutable nextId = 1
+        let mutable nextStructId = 1
+        let mutable nextVectorId = 1
+
+        let invalidCellDiagnostic (isWrite: bool) (cell: Cell) (span: SourceSpan) : Diagnostic =
+            let opLabel = if isWrite then "escrita" else "leitura"
+            match cell.Origin, cell.Lifetime with
+            | LocalVar (_, name), StackFrame _ ->
+                Diagnostic.runtime
+                    DiagnosticCodes.InvalidCellAccess
+                    (sprintf "Tentativa de %s através de referência escapante: a variável local '%s' não existe mais porque sua função já retornou." opLabel name)
+                    span
+                    (Some "Não retorne nem armazene ponteiros ('&var') para variáveis locais de pilha; aloque uma estrutura ou vetor se precisar manter o dado vivo.")
+            | VectorElement _, HeapVector _ ->
+                Diagnostic.runtime
+                    DiagnosticCodes.InvalidCellAccess
+                    (sprintf "Tentativa de %s em uma célula de elemento de vetor que já foi removida ('remover')." opLabel)
+                    span
+                    (Some "Ponteiros para elementos de vetor ('&v[i]') são invalidados quando esse elemento é removido do vetor.")
+            | _ ->
+                if isWrite then
+                    Diagnostic.runtime
+                        DiagnosticCodes.InvalidCellAccess
+                        "Tentativa de escrita em uma célula de memória já invalidada."
+                        span
+                        (Some "Não altere memória que já foi liberada ou removida.")
+                else
+                    Diagnostic.runtime
+                        DiagnosticCodes.InvalidCellAccess
+                        "Tentativa de leitura em uma célula de memória inválida ou já removida."
+                        span
+                        (Some "Verifique se a variável ou elemento referenciado ainda existe.")
 
         member _.Allocate(value: Value, isConst: bool, origin: CellOrigin, lifetime: CellLifetime) : Cell =
             let id = CellId nextId
@@ -326,7 +369,8 @@ module Memory =
         member _.Read(id: CellId, span: SourceSpan) : Result<Value, Diagnostic> =
             match cells.TryGetValue(id) with
             | true, cell when cell.Alive -> Ok cell.Value
-            | _ ->
+            | true, cell -> Error (invalidCellDiagnostic false cell span)
+            | false, _ ->
                 Error (
                     Diagnostic.runtime
                         DiagnosticCodes.InvalidCellAccess
@@ -346,13 +390,7 @@ module Memory =
                         (Some "Verifique se o ponteiro ou variável é válido.")
                 )
             | true, cell when not cell.Alive ->
-                Error (
-                    Diagnostic.runtime
-                        DiagnosticCodes.InvalidCellAccess
-                        "Tentativa de escrita em uma célula de memória já invalidada."
-                        span
-                        (Some "Não altere memória que já foi liberada ou removida.")
-                )
+                Error (invalidCellDiagnostic true cell span)
             | true, cell when cell.IsConst ->
                 Error (
                     Diagnostic.runtime
@@ -383,3 +421,308 @@ module Memory =
 
         member _.AllCells() : seq<Cell> =
             cells.Values :> seq<Cell>
+
+        member this.AllocateStruct(typeName: string, fields: (string * Value) list) : StructInstance * CellMutation list =
+            let sid = StructId nextStructId
+            nextStructId <- nextStructId + 1
+            let fieldDict = Dictionary<string, CellId>()
+            let fieldOrder = ResizeArray<string>()
+            let mutations = ResizeArray<CellMutation>()
+            for (fieldName, initialVal) in fields do
+                let cell = this.Allocate(initialVal, false, StructField (sid, fieldName), HeapStruct sid)
+                fieldDict[fieldName] <- cell.Id
+                fieldOrder.Add(fieldName)
+                mutations.Add(Allocated (cell.Id, cell.Origin, initialVal))
+            let instance =
+                { Id = sid
+                  TypeName = typeName
+                  FieldOrder = List.ofSeq fieldOrder
+                  Fields = fieldDict }
+            structs[sid] <- instance
+            instance, List.ofSeq mutations
+
+        member this.AllocateVector(initialValues: Value list) : VectorInstance * CellMutation list =
+            let vid = VectorId nextVectorId
+            nextVectorId <- nextVectorId + 1
+            let elements = ResizeArray<CellId>()
+            let mutations = ResizeArray<CellMutation>()
+            for initialVal in initialValues do
+                let cell = this.Allocate(initialVal, false, VectorElement vid, HeapVector vid)
+                elements.Add(cell.Id)
+                mutations.Add(Allocated (cell.Id, cell.Origin, initialVal))
+            let instance =
+                { Id = vid
+                  Elements = elements }
+            vectors[vid] <- instance
+            instance, List.ofSeq mutations
+
+        member _.TryGetStruct(id: StructId) : StructInstance option =
+            match structs.TryGetValue(id) with
+            | true, s -> Some s
+            | false, _ -> None
+
+        member _.TryGetVector(id: VectorId) : VectorInstance option =
+            match vectors.TryGetValue(id) with
+            | true, v -> Some v
+            | false, _ -> None
+
+        member _.AllStructs() : seq<StructInstance> =
+            structs.Values :> seq<StructInstance>
+
+        member _.AllVectors() : seq<VectorInstance> =
+            vectors.Values :> seq<VectorInstance>
+
+        member _.GetStructFieldCell(sid: StructId, fieldName: string, span: SourceSpan) : Result<CellId, Diagnostic> =
+            match structs.TryGetValue(sid) with
+            | false, _ ->
+                Error (
+                    Diagnostic.runtime
+                        DiagnosticCodes.InvalidCellAccess
+                        "Tentativa de acesso a campo em uma estrutura inexistente ou já coletada."
+                        span
+                        (Some "Verifique se a referência para a estrutura ainda é válida.")
+                )
+            | true, s ->
+                match s.Fields.TryGetValue(fieldName) with
+                | true, cid -> Ok cid
+                | false, _ ->
+                    let available =
+                        if s.FieldOrder.IsEmpty then
+                            "Esta estrutura não possui campos."
+                        else
+                            sprintf "Campos disponíveis em '%s': %s." s.TypeName (String.concat ", " s.FieldOrder)
+                    Error (
+                        Diagnostic.runtime
+                            DiagnosticCodes.UndefinedField
+                            (sprintf "A estrutura '%s' não possui o campo '%s'." s.TypeName fieldName)
+                            span
+                            (Some available)
+                    )
+
+        member _.GetVectorElementCell(vid: VectorId, index: int, span: SourceSpan) : Result<CellId, Diagnostic> =
+            match vectors.TryGetValue(vid) with
+            | false, _ ->
+                Error (
+                    Diagnostic.runtime
+                        DiagnosticCodes.InvalidCellAccess
+                        "Tentativa de acesso a elemento em um vetor inexistente ou já coletado."
+                        span
+                        (Some "Verifique se a referência para o vetor ainda é válida.")
+                )
+            | true, v ->
+                if index >= 0 && index < v.Elements.Count then
+                    Ok v.Elements[index]
+                else
+                    let hint =
+                        if v.Elements.Count = 0 then
+                            "O vetor está vazio; nenhum índice é válido para acesso."
+                        else
+                            sprintf "Os índices válidos para este vetor vão de 0 até %d." (v.Elements.Count - 1)
+                    Error (
+                        Diagnostic.runtime
+                            DiagnosticCodes.IndexOutOfBounds
+                            (sprintf "Índice %d fora dos limites do vetor de tamanho %d." index v.Elements.Count)
+                            span
+                            (Some hint)
+                    )
+
+        member _.VectorLength(vid: VectorId, span: SourceSpan) : Result<int, Diagnostic> =
+            match vectors.TryGetValue(vid) with
+            | true, v -> Ok v.Elements.Count
+            | false, _ ->
+                Error (
+                    Diagnostic.runtime
+                        DiagnosticCodes.InvalidCellAccess
+                        "Tentativa de consultar o tamanho de um vetor inexistente ou já coletado."
+                        span
+                        (Some "Verifique se a referência para o vetor ainda é válida.")
+                )
+
+        member this.VectorAppend(vid: VectorId, value: Value, span: SourceSpan) : Result<CellMutation list, Diagnostic> =
+            match vectors.TryGetValue(vid) with
+            | false, _ ->
+                Error (
+                    Diagnostic.runtime
+                        DiagnosticCodes.InvalidCellAccess
+                        "Tentativa de adicionar elemento em um vetor inexistente ou já coletado."
+                        span
+                        (Some "Verifique se a referência para o vetor ainda é válida.")
+                )
+            | true, v ->
+                let cell = this.Allocate(value, false, VectorElement vid, HeapVector vid)
+                v.Elements.Add(cell.Id)
+                Ok [ Allocated (cell.Id, cell.Origin, value) ]
+
+        member this.VectorInsert(vid: VectorId, index: int, value: Value, span: SourceSpan) : Result<CellMutation list * int, Diagnostic> =
+            match vectors.TryGetValue(vid) with
+            | false, _ ->
+                Error (
+                    Diagnostic.runtime
+                        DiagnosticCodes.InvalidCellAccess
+                        "Tentativa de inserir elemento em um vetor inexistente ou já coletado."
+                        span
+                        (Some "Verifique se a referência para o vetor ainda é válida.")
+                )
+            | true, v ->
+                if index >= 0 && index <= v.Elements.Count then
+                    let shiftCount = v.Elements.Count - index
+                    let cell = this.Allocate(value, false, VectorElement vid, HeapVector vid)
+                    v.Elements.Insert(index, cell.Id)
+                    Ok ([ Allocated (cell.Id, cell.Origin, value) ], shiftCount)
+                else
+                    Error (
+                        Diagnostic.runtime
+                            DiagnosticCodes.IndexOutOfBounds
+                            (sprintf "Índice %d fora dos limites para inserção em vetor de tamanho %d." index v.Elements.Count)
+                            span
+                            (Some (sprintf "Para 'inserir', os índices válidos vão de 0 até %d." v.Elements.Count))
+                    )
+
+        member this.VectorRemove(vid: VectorId, index: int, span: SourceSpan) : Result<Value * CellMutation list * int, Diagnostic> =
+            match vectors.TryGetValue(vid) with
+            | false, _ ->
+                Error (
+                    Diagnostic.runtime
+                        DiagnosticCodes.InvalidCellAccess
+                        "Tentativa de remover elemento de um vetor inexistente ou já coletado."
+                        span
+                        (Some "Verifique se a referência para o vetor ainda é válida.")
+                )
+            | true, v ->
+                if index >= 0 && index < v.Elements.Count then
+                    let removedCellId = v.Elements[index]
+                    match this.Read(removedCellId, span) with
+                    | Error diag -> Error diag
+                    | Ok removedVal ->
+                        let shiftCount = (v.Elements.Count - 1) - index
+                        v.Elements.RemoveAt(index)
+                        this.Invalidate(removedCellId) |> ignore
+                        Ok (removedVal, [ Invalidated removedCellId ], shiftCount)
+                else
+                    let hint =
+                        if v.Elements.Count = 0 then
+                            "O vetor está vazio; não há elementos para remover."
+                        else
+                            sprintf "Para 'remover', os índices válidos vão de 0 até %d." (v.Elements.Count - 1)
+                    Error (
+                        Diagnostic.runtime
+                            DiagnosticCodes.IndexOutOfBounds
+                            (sprintf "Índice %d fora dos limites para remoção em vetor de tamanho %d." index v.Elements.Count)
+                            span
+                            (Some hint)
+                    )
+
+    /// Formats a runtime Value with full heap struct and vector expansion, protected against
+    /// reference cycles and deeply nested chains (maxDepth = 64, T-03-01).
+    let formatValueWithStore (store: CellStore) (value: Value) : string =
+        let maxDepth = 64
+        let activeStructs = HashSet<StructId>()
+        let activeVectors = HashSet<VectorId>()
+
+        let rec formatRec (depth: int) (isNested: bool) (v: Value) : string =
+            if depth >= maxDepth then
+                "..."
+            else
+                match v with
+                | VString s ->
+                    if isNested then sprintf "\"%s\"" s else s
+                | VVectorRef vid ->
+                    let (VectorId rawId) = vid
+                    if activeVectors.Contains(vid) then
+                        sprintf "<ciclo vetor#%d>" rawId
+                    else
+                        match store.TryGetVector(vid) with
+                        | None -> sprintf "@vetor#%d" rawId
+                        | Some vec ->
+                            activeVectors.Add(vid) |> ignore
+                            try
+                                let parts =
+                                    vec.Elements
+                                    |> Seq.map (fun cid ->
+                                        match store.TryGet(cid) with
+                                        | Some c when c.Alive -> formatRec (depth + 1) true c.Value
+                                        | _ -> "<invalido>")
+                                    |> String.concat ", "
+                                sprintf "[%s]" parts
+                            finally
+                                activeVectors.Remove(vid) |> ignore
+                | VStructPtr sid ->
+                    let (StructId rawId) = sid
+                    match store.TryGetStruct(sid) with
+                    | None -> sprintf "@estrutura#%d" rawId
+                    | Some s ->
+                        if activeStructs.Contains(sid) then
+                            sprintf "<ciclo %s#%d>" s.TypeName rawId
+                        else
+                            activeStructs.Add(sid) |> ignore
+                            try
+                                let parts =
+                                    s.FieldOrder
+                                    |> List.map (fun fname ->
+                                        match s.Fields.TryGetValue(fname) with
+                                        | true, cid ->
+                                            match store.TryGet(cid) with
+                                            | Some c when c.Alive ->
+                                                sprintf "%s: %s" fname (formatRec (depth + 1) true c.Value)
+                                            | _ -> sprintf "%s: <invalido>" fname
+                                        | false, _ -> sprintf "%s: <invalido>" fname)
+                                    |> String.concat ", "
+                                sprintf "%s(%s)" s.TypeName parts
+                            finally
+                                activeStructs.Remove(sid) |> ignore
+                | VNum _
+                | VBool _
+                | VNull
+                | VCellPtr _ -> formatValue v
+
+        formatRec 0 false value
+
+    /// Evaluates the membership operator `'em'` against vectors (element scan with comparison count)
+    /// and strings (ordinal substring check).
+    let evalInOp (store: CellStore) (needle: Value) (container: Value) (span: SourceSpan) : Result<Value * int64, Diagnostic> =
+        match container with
+        | VVectorRef vid ->
+            match store.TryGetVector(vid) with
+            | None ->
+                Error (
+                    Diagnostic.runtime
+                        DiagnosticCodes.InvalidCellAccess
+                        "Tentativa de busca ('em') em um vetor inexistente ou já coletado."
+                        span
+                        (Some "Verifique se a referência para o vetor ainda é válida.")
+                )
+            | Some vec ->
+                let mutable idx = 0
+                let mutable comparisons = 0L
+                let mutable found = false
+                let mutable errorDiag: Diagnostic option = None
+                while idx < vec.Elements.Count && not found && errorDiag.IsNone do
+                    match store.Read(vec.Elements[idx], span) with
+                    | Error diag -> errorDiag <- Some diag
+                    | Ok elemVal ->
+                        comparisons <- comparisons + 1L
+                        if valuesEqual needle elemVal then
+                            found <- true
+                    idx <- idx + 1
+                match errorDiag with
+                | Some diag -> Error diag
+                | None -> Ok (VBool found, comparisons)
+        | VString haystack ->
+            match needle with
+            | VString sub -> Ok (VBool (haystack.Contains(sub, StringComparison.Ordinal)), 1L)
+            | other ->
+                Error (
+                    Diagnostic.runtime
+                        DiagnosticCodes.TypeError
+                        (sprintf "O operador 'em' com String exige uma String à esquerda, mas recebeu %s." (typeName other))
+                        span
+                        (Some "Verifique se ambos os operandos de 'em' são strings.")
+                )
+        | other ->
+            Error (
+                Diagnostic.runtime
+                    DiagnosticCodes.TypeError
+                    (sprintf "O operador 'em' exige um vetor (Vetor) ou texto (String) à direita, mas recebeu %s." (typeName other))
+                    span
+                    (Some "Use 'x em vetor' ou '\"sub\" em texto'.")
+            )
