@@ -27,5 +27,6 @@
     <Compile Include="Builtins.fs" />
     <Compile Include="Bytecode.fs" />
     <Compile Include="Machine.fs" />
+    <Compile Include="Snapshot.fs" />
   </ItemGroup>
 </Project>
