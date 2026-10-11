@@ -612,6 +612,97 @@ module Memory =
                             (Some hint)
                     )
 
+        /// Iterative BFS reachability sweep from live root values and root cells (T-03-02).
+        /// Evicts unreachable structs, vectors, and dead cells so .NET CLR GC reclaims them automatically,
+        /// while retaining dead cells still referenced by a live VCellPtr to preserve escaping-reference diagnostics.
+        member _.CollectUnreachable(rootValues: seq<Value>, rootCells: seq<CellId>) : int =
+            let cellQueue = Queue<CellId>()
+            let structQueue = Queue<StructId>()
+            let vectorQueue = Queue<VectorId>()
+            let reachableCells = HashSet<CellId>()
+            let reachableStructs = HashSet<StructId>()
+            let reachableVectors = HashSet<VectorId>()
+
+            let enqueueCell (cid: CellId) =
+                if reachableCells.Add(cid) then
+                    cellQueue.Enqueue(cid)
+
+            let enqueueStruct (sid: StructId) =
+                if reachableStructs.Add(sid) then
+                    structQueue.Enqueue(sid)
+
+            let enqueueVector (vid: VectorId) =
+                if reachableVectors.Add(vid) then
+                    vectorQueue.Enqueue(vid)
+
+            let enqueueValue (v: Value) =
+                match v with
+                | VCellPtr cid -> enqueueCell cid
+                | VStructPtr sid -> enqueueStruct sid
+                | VVectorRef vid -> enqueueVector vid
+                | VNum _
+                | VBool _
+                | VString _
+                | VNull -> ()
+
+            for cid in rootCells do
+                enqueueCell cid
+
+            for v in rootValues do
+                enqueueValue v
+
+            while cellQueue.Count > 0 || structQueue.Count > 0 || vectorQueue.Count > 0 do
+                while cellQueue.Count > 0 do
+                    let cid = cellQueue.Dequeue()
+                    match cells.TryGetValue(cid) with
+                    | true, cell when cell.Alive ->
+                        enqueueValue cell.Value
+                        match cell.Lifetime with
+                        | HeapStruct sid -> enqueueStruct sid
+                        | HeapVector vid -> enqueueVector vid
+                        | Global
+                        | StackFrame _ -> ()
+                    | _ -> ()
+
+                while structQueue.Count > 0 do
+                    let sid = structQueue.Dequeue()
+                    match structs.TryGetValue(sid) with
+                    | true, s ->
+                        for fieldCid in s.Fields.Values do
+                            enqueueCell fieldCid
+                    | false, _ -> ()
+
+                while vectorQueue.Count > 0 do
+                    let vid = vectorQueue.Dequeue()
+                    match vectors.TryGetValue(vid) with
+                    | true, v ->
+                        for elemCid in v.Elements do
+                            enqueueCell elemCid
+                    | false, _ -> ()
+
+            let deadStructs = ResizeArray<StructId>()
+            for sid in structs.Keys do
+                if not (reachableStructs.Contains(sid)) then
+                    deadStructs.Add(sid)
+            for sid in deadStructs do
+                structs.Remove(sid) |> ignore
+
+            let deadVectors = ResizeArray<VectorId>()
+            for vid in vectors.Keys do
+                if not (reachableVectors.Contains(vid)) then
+                    deadVectors.Add(vid)
+            for vid in deadVectors do
+                vectors.Remove(vid) |> ignore
+
+            let deadCells = ResizeArray<CellId>()
+            for cid in cells.Keys do
+                if not (reachableCells.Contains(cid)) then
+                    deadCells.Add(cid)
+            for cid in deadCells do
+                cells.Remove(cid) |> ignore
+
+            deadStructs.Count + deadVectors.Count + deadCells.Count
+
     /// Formats a runtime Value with full heap struct and vector expansion, protected against
     /// reference cycles and deeply nested chains (maxDepth = 64, T-03-01).
     let formatValueWithStore (store: CellStore) (value: Value) : string =

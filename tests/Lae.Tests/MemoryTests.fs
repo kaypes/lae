@@ -1,12 +1,26 @@
 module Lae.Tests.MemoryTests
 
 open System
+open System.Runtime.CompilerServices
 open Expecto
 open Lae.Core.Diagnostics
 open Lae.Core.Ast
 open Lae.Core.Memory
 
 let private sp = SourceSpan.zero
+
+[<MethodImpl(MethodImplOptions.NoInlining)>]
+let private allocateAndDropCyclicGraph (store: CellStore) : WeakReference<StructInstance> * WeakReference<VectorInstance> =
+    let s1, _ = store.AllocateStruct("No", [ ("valor", VNum 1.0); ("prox", VNull) ])
+    let s2, _ = store.AllocateStruct("No", [ ("valor", VNum 2.0); ("prox", VStructPtr s1.Id) ])
+    let s1Prox = store.GetStructFieldCell(s1.Id, "prox", sp) |> Result.defaultWith (fun _ -> failwith "err")
+    store.Write(s1Prox, VStructPtr s2.Id, sp) |> ignore
+
+    let v, _ = store.AllocateVector([ VNum 10.0 ])
+    let v0 = store.GetVectorElementCell(v.Id, 0, sp) |> Result.defaultWith (fun _ -> failwith "err")
+    store.Write(v0, VVectorRef v.Id, sp) |> ignore
+
+    WeakReference<StructInstance>(s1), WeakReference<VectorInstance>(v)
 
 let private expectRuntimeError (expectedCode: string) (res: Result<_, Diagnostic>) =
     match res with
@@ -317,4 +331,62 @@ let memoryTests =
             Expect.equal (evalInOp store (VString "xyz") (VString "ola lae!") sp) (Ok (VBool false, 1L)) "Substring não encontrada"
             expectRuntimeError DiagnosticCodes.TypeError (evalInOp store (VNum 1.0) (VString "123") sp)
             expectRuntimeError DiagnosticCodes.TypeError (evalInOp store (VNum 1.0) (VNum 1.0) sp)
+
+        testCase "CollectUnreachable retains reachable graphs and owning containers of VCellPtr while evicting unreachable cycles" <| fun () ->
+            let store = CellStore()
+            // Reachable via VCellPtr to a struct field (even without direct VStructPtr root)
+            let keptStruct, _ = store.AllocateStruct("No", [ ("valor", VNum 10.0); ("prox", VNull) ])
+            let keptFieldCid = store.GetStructFieldCell(keptStruct.Id, "valor", sp) |> Result.defaultWith (fun _ -> failwith "err")
+            let keptVec, _ = store.AllocateVector([ VNum 1.0; VNum 2.0 ])
+
+            // Unreachable mutual cycle
+            let deadA, _ = store.AllocateStruct("No", [ ("prox", VNull) ])
+            let deadB, _ = store.AllocateStruct("No", [ ("prox", VStructPtr deadA.Id) ])
+            let deadAProx = store.GetStructFieldCell(deadA.Id, "prox", sp) |> Result.defaultWith (fun _ -> failwith "err")
+            store.Write(deadAProx, VStructPtr deadB.Id, sp) |> ignore
+
+            let deadVec, _ = store.AllocateVector([ VNum 99.0 ])
+
+            let removed = store.CollectUnreachable([ VCellPtr keptFieldCid; VVectorRef keptVec.Id ], [])
+            Expect.isGreaterThan removed 0 "Deve coletar objetos inalcançáveis"
+            Expect.isSome (store.TryGetStruct(keptStruct.Id)) "Estrutura dona de VCellPtr vivo deve permanecer viva"
+            Expect.isSome (store.TryGetVector(keptVec.Id)) "Vetor raiz deve permanecer vivo"
+            Expect.isNone (store.TryGetStruct(deadA.Id)) "Ciclo inalcançável deadA deve ser coletado"
+            Expect.isNone (store.TryGetStruct(deadB.Id)) "Ciclo inalcançável deadB deve ser coletado"
+            Expect.isNone (store.TryGetVector(deadVec.Id)) "Vetor inalcançável deve ser coletado"
+
+        testCase "CollectUnreachable retains dead cell referenced by live VCellPtr for LAE3005 metadata until VCellPtr is dropped" <| fun () ->
+            let store = CellStore()
+            let localCell = store.Allocate(VNum 42.0, false, LocalVar (FrameId 9, "tmp"), StackFrame (FrameId 9))
+            store.InvalidateFrame(FrameId 9) |> ignore
+
+            // Still referenced by a live VCellPtr root: must stay in store to preserve Origin/Lifetime
+            let _ = store.CollectUnreachable([ VCellPtr localCell.Id ], [])
+            Expect.isSome (store.TryGet(localCell.Id)) "Célula morta referenciada por VCellPtr vivo deve permanecer para diagnóstico"
+            match store.Read(localCell.Id, sp) with
+            | Error diag ->
+                Expect.equal diag.Code DiagnosticCodes.InvalidCellAccess "LAE3005 preservado"
+                Expect.stringContains diag.Message "referência escapante" "Metadados de origem preservados"
+            | Ok v -> failtestf "Esperava LAE3005, obteve %A" v
+
+            // Drop VCellPtr from roots: now dead cell is evicted
+            let removed = store.CollectUnreachable([], [])
+            Expect.equal removed 1 "Célula morta sem raízes deve ser removida"
+            Expect.isNone (store.TryGet(localCell.Id)) "Célula morta deve ter sido evacuada"
+
+        testCase "CollectUnreachable releases unreachable cyclic StructInstance and VectorInstance to .NET CLR GC" <| fun () ->
+            let store = CellStore()
+            let weakStruct, weakVec = allocateAndDropCyclicGraph store
+
+            let evicted = store.CollectUnreachable([], [])
+            Expect.isGreaterThan evicted 0 "CollectUnreachable deve remover ciclo do CellStore"
+
+            GC.Collect()
+            GC.WaitForPendingFinalizers()
+            GC.Collect()
+
+            let mutable targetStruct = Unchecked.defaultof<StructInstance>
+            let mutable targetVec = Unchecked.defaultof<VectorInstance>
+            Expect.isFalse (weakStruct.TryGetTarget(&targetStruct)) "StructInstance cíclica inalcançável deve ser coletada pelo GC do .NET"
+            Expect.isFalse (weakVec.TryGetTarget(&targetVec)) "VectorInstance cíclico inalcançável deve ser coletado pelo GC do .NET"
     ]
