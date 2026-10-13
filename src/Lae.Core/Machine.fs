@@ -91,6 +91,17 @@ module Machine =
         | KGuardReturn of valueExpr: Expr option * span: SourceSpan
         | KGuardBreak of span: SourceSpan
         | KGuardContinue of span: SourceSpan
+        | KFieldAccess of fieldName: string * span: SourceSpan
+        | KFieldAddr of fieldName: string * span: SourceSpan
+        | KIndexTarget of indexExpr: Expr * isAddr: bool * span: SourceSpan
+        | KIndexEval of vectorId: VectorId * isAddr: bool * span: SourceSpan
+        | KDerefAddr of span: SourceSpan
+        | KResolveLValAssign of binOp: BinOp option * rhsExpr: Expr * span: SourceSpan
+        | KWriteCell of cellId: CellId * span: SourceSpan
+        | KVectorLiteral of evaluatedRev: Value list * remaining: Expr list * span: SourceSpan
+        | KStructDefaults of structDef: StructDef * boundValues: Value option array * nextFieldIdx: int * span: SourceSpan
+        | KForEachInit of varName: string * body: Stmt list * span: SourceSpan
+        | KForEachLoop of varName: string * vectorId: VectorId * nextIndex: int * body: Stmt list * span: SourceSpan
 
     type MachineState =
         { mutable Control: Control
@@ -108,7 +119,8 @@ module Machine =
           Breakpoints: HashSet<int>
           mutable PauseRequested: bool
           mutable CurrentSpan: SourceSpan
-          mutable NextFrameId: int }
+          mutable NextFrameId: int
+          mutable AllocsSinceGc: int }
 
     let private nextStmtSpan (control: Control) (kont: KontFrame list) (fallback: SourceSpan) : SourceSpan =
         match control with
@@ -259,6 +271,76 @@ module Machine =
             | None ->
                 Ok (bound |> Array.map Option.get |> Array.toList)
 
+    let private bindStructArgs
+        (structDef: StructDef)
+        (evalArgs: EvaluatedArg list)
+        (callSpan: SourceSpan)
+        : Result<Value option array, Diagnostic> =
+        let fieldArr = Array.ofList structDef.Fields
+        let bound: Value option array = Array.create fieldArr.Length None
+        let mutable posIndex = 0
+        let mutable seenNamed = false
+        let mutable err: Diagnostic option = None
+
+        for arg in evalArgs do
+            if err.IsNone then
+                match arg.Name with
+                | None ->
+                    if seenNamed then
+                        err <-
+                            Some (
+                                Diagnostic.runtime
+                                    DiagnosticCodes.TypeError
+                                    (sprintf "Argumento posicional não pode aparecer após argumento nomeado no construtor de '%s'." structDef.Name)
+                                    arg.Span
+                                    (Some "Coloque todos os argumentos posicionais antes dos argumentos nomeados.")
+                            )
+                    elif posIndex >= fieldArr.Length then
+                        err <-
+                            Some (
+                                Diagnostic.runtime
+                                    DiagnosticCodes.TypeError
+                                    (sprintf "Construtor de '%s' aceita no máximo %d campo(s), mas recebeu %d argumento(s)." structDef.Name fieldArr.Length evalArgs.Length)
+                                    callSpan
+                                    (Some "Verifique a quantidade de campos declarados na estrutura.")
+                            )
+                    else
+                        bound[posIndex] <- Some arg.Value
+                        posIndex <- posIndex + 1
+                | Some fieldName ->
+                    seenNamed <- true
+                    match Array.tryFindIndex (fun (f: StructFieldDecl) -> f.Name = fieldName) fieldArr with
+                    | None ->
+                        let available =
+                            if fieldArr.Length = 0 then
+                                "Esta estrutura não possui campos."
+                            else
+                                sprintf "Campos disponíveis em '%s': %s." structDef.Name (fieldArr |> Array.map (fun f -> f.Name) |> String.concat ", ")
+                        err <-
+                            Some (
+                                Diagnostic.runtime
+                                    DiagnosticCodes.UndefinedField
+                                    (sprintf "A estrutura '%s' não possui o campo '%s'." structDef.Name fieldName)
+                                    arg.Span
+                                    (Some available)
+                            )
+                    | Some idx ->
+                        if bound[idx].IsSome then
+                            err <-
+                                Some (
+                                    Diagnostic.runtime
+                                        DiagnosticCodes.TypeError
+                                        (sprintf "Campo '%s' foi informado mais de uma vez no construtor de '%s'." fieldName structDef.Name)
+                                        arg.Span
+                                        (Some "Informe cada campo apenas uma vez.")
+                                )
+                        else
+                            bound[idx] <- Some arg.Value
+
+        match err with
+        | Some d -> Error d
+        | None -> Ok bound
+
     /// Creates initial CEK machine state positioned before the first statement (Snapshot 0).
     let create (program: Program) (builtins: BuiltinContext) (limits: ExecutionLimits) : MachineState =
         let globalFrame =
@@ -287,7 +369,8 @@ module Machine =
           Breakpoints = HashSet<int>()
           PauseRequested = false
           CurrentSpan = initialSpan
-          NextFrameId = 1 }
+          NextFrameId = 1
+          AllocsSinceGc = 0 }
 
     /// Advances the pure iterative CEK machine by one macro-step (statement or function entry/return per D-09).
     /// Zero .NET call-stack recursion, zero OS threads.
@@ -463,6 +546,79 @@ module Machine =
                     state.CurrentSpan <- forSpan
                     boundaryReached <- true
 
+            let startLValueAddress (targetExpr: Expr) (span: SourceSpan) =
+                match targetExpr with
+                | EVar (name, varSpan) ->
+                    match lookupVar state.CallStack name with
+                    | Some cid ->
+                        state.Control <- CVal (VCellPtr cid)
+                    | None ->
+                        fault <-
+                            Some (
+                                Diagnostic.runtime
+                                    DiagnosticCodes.UndefinedVariable
+                                    (sprintf "Variável '%s' não foi definida." name)
+                                    varSpan
+                                    (Some (sprintf "Atribua um valor a '%s' antes de obter seu endereço com '&'." name))
+                            )
+                | EFieldAccess (objExpr, fieldName, fsp) ->
+                    state.Kont <- KFieldAddr (fieldName, fsp) :: state.Kont
+                    state.Control <- CExpr objExpr
+                | EIndex (vecExpr, idxExpr, isp) ->
+                    state.Kont <- KIndexTarget (idxExpr, true, isp) :: state.Kont
+                    state.Control <- CExpr vecExpr
+                | EUnary (UnaryOp.Deref, innerPtr, dsp) ->
+                    state.Kont <- KDerefAddr dsp :: state.Kont
+                    state.Control <- CExpr innerPtr
+                | _ ->
+                    fault <-
+                        Some (
+                            Diagnostic.runtime
+                                DiagnosticCodes.TypeError
+                                "Não é possível obter o endereço ('&') desta expressão."
+                                span
+                                (Some "Use '&' apenas com variáveis, campos ('&a->campo'), índices ('&v[i]') ou desreferências ('&*p').")
+                        )
+
+            let advanceStructDefaults
+                (structDef: StructDef)
+                (bound: Value option array)
+                (startIdx: int)
+                (callSpan: SourceSpan) =
+                let fields = structDef.Fields
+                let fieldCount = fields.Length
+                let mutable idx = startIdx
+                let mutable suspended = false
+                while idx < fieldCount && not suspended do
+                    if bound[idx].IsNone then
+                        match fields[idx].DefaultValue with
+                        | Some defaultExpr ->
+                            state.Kont <- KStructDefaults (structDef, bound, idx, callSpan) :: state.Kont
+                            state.Control <- CExpr defaultExpr
+                            suspended <- true
+                        | None ->
+                            bound[idx] <- Some VNull
+                            idx <- idx + 1
+                    else
+                        idx <- idx + 1
+
+                if not suspended then
+                    let fieldPairs =
+                        fields
+                        |> List.mapi (fun i f -> f.Name, bound[i] |> Option.defaultValue VNull)
+                    let instance, mutations = state.Memory.AllocateStruct(structDef.Name, fieldPairs)
+                    for m in mutations do
+                        match m with
+                        | Allocated (cid, origin, v) -> events.Add(CellAllocated (cid, origin, v))
+                        | Written (cid, oldV, newV) -> events.Add(CellWritten (cid, oldV, newV))
+                        | Invalidated cid -> events.Add(CellInvalidated cid)
+                    state.Metrics <-
+                        { state.Metrics with
+                            Allocations = state.Metrics.Allocations + 1L + int64 fieldPairs.Length
+                            Operations = state.Metrics.Operations + 1L }
+                    state.AllocsSinceGc <- state.AllocsSinceGc + 1
+                    state.Control <- CVal (VStructPtr instance.Id)
+
             let invokeCallee (calleeName: string) (evalArgs: EvaluatedArg list) (callSpan: SourceSpan) =
                 if calleeName = "imprima" then
                     match evalArgs |> List.tryFind (fun a -> a.Name.IsSome) with
@@ -482,58 +638,64 @@ module Machine =
                         events.Add(OutputWritten (line, callSpan))
                         state.Control <- CVal VNull
                 else
-                    match state.Functions.TryGetValue(calleeName) with
+                    match state.Structs.TryGetValue(calleeName) with
+                    | true, structDef ->
+                        match bindStructArgs structDef evalArgs callSpan with
+                        | Error diag -> fault <- Some diag
+                        | Ok bound -> advanceStructDefaults structDef bound 0 callSpan
                     | false, _ ->
-                        fault <-
-                            Some (
-                                Diagnostic.runtime
-                                    DiagnosticCodes.UndefinedVariable
-                                    (sprintf "Função '%s' não foi definida." calleeName)
-                                    callSpan
-                                    (Some (sprintf "Declare 'func %s(...):' antes de chamá-la." calleeName))
-                            )
-                    | true, fnDef ->
-                        match bindCallArgs calleeName fnDef.Parameters evalArgs callSpan with
-                        | Error diag ->
-                            fault <- Some diag
-                        | Ok argVals ->
-                            match state.Limits.MaxCallDepth with
-                            | Some maxDepth when state.CallStack.Length - 1 >= maxDepth ->
-                                fault <-
-                                    Some (
-                                        Diagnostic.runtime
-                                            DiagnosticCodes.MaxCallDepthExceeded
-                                            (sprintf "Profundidade máxima de chamadas (%d) excedida ao chamar '%s'." maxDepth calleeName)
-                                            callSpan
-                                            (Some "Verifique se há recursão infinita na função ou aumente o limite de profundidade de chamadas.")
-                                    )
-                            | _ ->
-                                let frameId = FrameId state.NextFrameId
-                                state.NextFrameId <- state.NextFrameId + 1
-                                let locals = Dictionary<string, CellId>()
-                                List.iter2
-                                    (fun paramName argVal ->
-                                        let origin = LocalVar (frameId, paramName)
-                                        let cell = state.Memory.Allocate(argVal, false, origin, StackFrame frameId)
-                                        locals[paramName] <- cell.Id
-                                        events.Add(CellAllocated (cell.Id, origin, argVal))
-                                        state.Metrics <- { state.Metrics with Allocations = state.Metrics.Allocations + 1L })
-                                    fnDef.Parameters
-                                    argVals
-                                let newFrame =
-                                    { Id = frameId
-                                      Name = calleeName
-                                      Locals = locals
-                                      CallSpan = callSpan }
-                                state.CallStack <- newFrame :: state.CallStack
-                                state.Kont <- KReturnFrame (calleeName, frameId, callSpan) :: state.Kont
-                                state.Control <- CBlock fnDef.Body
-                                state.StepCount <- state.StepCount + 1
-                                state.Metrics <- { state.Metrics with Calls = state.Metrics.Calls + 1L; Steps = state.Metrics.Steps + 1L }
-                                state.CurrentSpan <- nextStmtSpan state.Control state.Kont fnDef.Span
-                                events.Add(CallEntered (calleeName, frameId, callSpan))
-                                events.Add(StepCompleted (state.StepCount, callSpan))
-                                boundaryReached <- true
+                        match state.Functions.TryGetValue(calleeName) with
+                        | false, _ ->
+                            fault <-
+                                Some (
+                                    Diagnostic.runtime
+                                        DiagnosticCodes.UndefinedVariable
+                                        (sprintf "Função ou estrutura '%s' não foi definida." calleeName)
+                                        callSpan
+                                        (Some (sprintf "Declare 'func %s(...):' ou 'estrutura %s:' antes de chamá-la." calleeName calleeName))
+                                )
+                        | true, fnDef ->
+                            match bindCallArgs calleeName fnDef.Parameters evalArgs callSpan with
+                            | Error diag ->
+                                fault <- Some diag
+                            | Ok argVals ->
+                                match state.Limits.MaxCallDepth with
+                                | Some maxDepth when state.CallStack.Length - 1 >= maxDepth ->
+                                    fault <-
+                                        Some (
+                                            Diagnostic.runtime
+                                                DiagnosticCodes.MaxCallDepthExceeded
+                                                (sprintf "Profundidade máxima de chamadas (%d) excedida ao chamar '%s'." maxDepth calleeName)
+                                                callSpan
+                                                (Some "Verifique se há recursão infinita na função ou aumente o limite de profundidade de chamadas.")
+                                        )
+                                | _ ->
+                                    let frameId = FrameId state.NextFrameId
+                                    state.NextFrameId <- state.NextFrameId + 1
+                                    let locals = Dictionary<string, CellId>()
+                                    List.iter2
+                                        (fun paramName argVal ->
+                                            let origin = LocalVar (frameId, paramName)
+                                            let cell = state.Memory.Allocate(argVal, false, origin, StackFrame frameId)
+                                            locals[paramName] <- cell.Id
+                                            events.Add(CellAllocated (cell.Id, origin, argVal))
+                                            state.Metrics <- { state.Metrics with Allocations = state.Metrics.Allocations + 1L })
+                                        fnDef.Parameters
+                                        argVals
+                                    let newFrame =
+                                        { Id = frameId
+                                          Name = calleeName
+                                          Locals = locals
+                                          CallSpan = callSpan }
+                                    state.CallStack <- newFrame :: state.CallStack
+                                    state.Kont <- KReturnFrame (calleeName, frameId, callSpan) :: state.Kont
+                                    state.Control <- CBlock fnDef.Body
+                                    state.StepCount <- state.StepCount + 1
+                                    state.Metrics <- { state.Metrics with Calls = state.Metrics.Calls + 1L; Steps = state.Metrics.Steps + 1L }
+                                    state.CurrentSpan <- nextStmtSpan state.Control state.Kont fnDef.Span
+                                    events.Add(CallEntered (calleeName, frameId, callSpan))
+                                    events.Add(StepCompleted (state.StepCount, callSpan))
+                                    boundaryReached <- true
 
             while not boundaryReached && fault.IsNone do
                 match state.Limits.MaxSteps with
@@ -604,17 +766,11 @@ module Machine =
                             | None ->
                                 state.Kont <- KAssign (name, assignSpan) :: state.Kont
                                 state.Control <- CExpr valueExpr
-                        | SAssign (EIndex _, _, _, _, assignSpan)
-                        | SAssign (EFieldAccess _, _, _, _, assignSpan)
-                        | SAssign (EUnary (UnaryOp.Deref, _, _), _, _, _, assignSpan) ->
-                            fault <-
-                                Some (
-                                    Diagnostic.runtime
-                                        DiagnosticCodes.UnsupportedOperation
-                                        "Atribuição em índice, campo ou ponteiro será habilitada na fase de estruturas e ponteiros."
-                                        assignSpan
-                                        None
-                                )
+                        | SAssign ((EIndex _ as target), _, op, valueExpr, assignSpan)
+                        | SAssign ((EFieldAccess _ as target), _, op, valueExpr, assignSpan)
+                        | SAssign ((EUnary (UnaryOp.Deref, _, _) as target), _, op, valueExpr, assignSpan) ->
+                            state.Kont <- KResolveLValAssign (compoundToBinOp op, valueExpr, assignSpan) :: state.Kont
+                            startLValueAddress target assignSpan
                         | SAssign (otherTarget, _, _, _, _) ->
                             fault <-
                                 Some (
@@ -724,9 +880,14 @@ module Machine =
                                 match state.Memory.Read(cid, sp) with
                                 | Ok v -> state.Control <- CVal v
                                 | Error diag -> fault <- Some diag
+                        | EUnary (UnaryOp.AddrOf, inner, sp) ->
+                            startLValueAddress inner sp
                         | EUnary (op, inner, sp) ->
                             state.Kont <- KUnary (op, sp) :: state.Kont
                             state.Control <- CExpr inner
+                        | EFieldAccess (objExpr, fieldName, sp) ->
+                            state.Kont <- KFieldAccess (fieldName, sp) :: state.Kont
+                            state.Control <- CExpr objExpr
                         | EBinOp (BinOp.And, lhs, rhs, sp) ->
                             state.Kont <- KAndRhs (rhs, sp) :: state.Kont
                             state.Control <- CExpr lhs
@@ -761,12 +922,184 @@ module Machine =
                         match state.Kont with
                         | [] ->
                             state.Control <- CHalted
+                        | KUnary (UnaryOp.Deref, sp) :: rest ->
+                            state.Kont <- rest
+                            state.Metrics <- { state.Metrics with Operations = state.Metrics.Operations + 1L }
+                            match value with
+                            | VCellPtr cid ->
+                                match state.Memory.Read(cid, sp) with
+                                | Ok v -> state.Control <- CVal v
+                                | Error diag -> fault <- Some diag
+                            | VNull ->
+                                fault <-
+                                    Some (
+                                        Diagnostic.runtime
+                                            DiagnosticCodes.NullDereference
+                                            "Tentativa de desreferenciar ponteiro 'nulo' com '*'."
+                                            sp
+                                            (Some "Verifique se o ponteiro é diferente de 'nulo' antes de usar '*'.")
+                                    )
+                            | other ->
+                                fault <-
+                                    Some (
+                                        Diagnostic.runtime
+                                            DiagnosticCodes.TypeError
+                                            (sprintf "O operador '*' exige um ponteiro simulado (Ponteiro), mas recebeu %s." (typeName other))
+                                            sp
+                                            (Some "Use '*' apenas em ponteiros obtidos com '&'.")
+                                    )
                         | KUnary (op, sp) :: rest ->
                             state.Kont <- rest
                             state.Metrics <- { state.Metrics with Operations = state.Metrics.Operations + 1L }
                             match evalUnaryOp op value sp with
                             | Ok res -> state.Control <- CVal res
                             | Error diag -> fault <- Some diag
+                        | KDerefAddr sp :: rest ->
+                            state.Kont <- rest
+                            state.Metrics <- { state.Metrics with Operations = state.Metrics.Operations + 1L }
+                            match value with
+                            | VCellPtr cid ->
+                                state.Control <- CVal (VCellPtr cid)
+                            | VNull ->
+                                fault <-
+                                    Some (
+                                        Diagnostic.runtime
+                                            DiagnosticCodes.NullDereference
+                                            "Tentativa de desreferenciar ponteiro 'nulo' com '*'."
+                                            sp
+                                            (Some "Verifique se o ponteiro é diferente de 'nulo' antes de usar '*'.")
+                                    )
+                            | other ->
+                                fault <-
+                                    Some (
+                                        Diagnostic.runtime
+                                            DiagnosticCodes.TypeError
+                                            (sprintf "O operador '*' exige um ponteiro simulado (Ponteiro), mas recebeu %s." (typeName other))
+                                            sp
+                                            (Some "Use '*' apenas em ponteiros obtidos com '&'.")
+                                    )
+                        | KFieldAccess (fieldName, sp) :: rest ->
+                            state.Kont <- rest
+                            state.Metrics <- { state.Metrics with Operations = state.Metrics.Operations + 1L }
+                            match value with
+                            | VStructPtr sid ->
+                                match state.Memory.GetStructFieldCell(sid, fieldName, sp) with
+                                | Error diag -> fault <- Some diag
+                                | Ok cid ->
+                                    match state.Memory.Read(cid, sp) with
+                                    | Ok v -> state.Control <- CVal v
+                                    | Error diag -> fault <- Some diag
+                            | VNull ->
+                                fault <-
+                                    Some (
+                                        Diagnostic.runtime
+                                            DiagnosticCodes.NullDereference
+                                            (sprintf "Tentativa de acessar o campo '%s' em um ponteiro 'nulo'." fieldName)
+                                            sp
+                                            (Some "Verifique se a referência para a estrutura é diferente de 'nulo' antes de usar '->'.")
+                                    )
+                            | VCellPtr _ ->
+                                fault <-
+                                    Some (
+                                        Diagnostic.runtime
+                                            DiagnosticCodes.TypeError
+                                            (sprintf "Não é possível acessar o campo '%s' diretamente em um Ponteiro de célula." fieldName)
+                                            sp
+                                            (Some (sprintf "Use '(*p)->%s' para desreferenciar um ponteiro de célula antes de acessar o campo." fieldName))
+                                    )
+                            | other ->
+                                fault <-
+                                    Some (
+                                        Diagnostic.runtime
+                                            DiagnosticCodes.TypeError
+                                            (sprintf "O operador '->' exige uma estrutura (Estrutura), mas recebeu %s." (typeName other))
+                                            sp
+                                            (Some "Use '->' apenas em referências criadas por construtores de 'estrutura'.")
+                                    )
+                        | KFieldAddr (fieldName, sp) :: rest ->
+                            state.Kont <- rest
+                            state.Metrics <- { state.Metrics with Operations = state.Metrics.Operations + 1L }
+                            match value with
+                            | VStructPtr sid ->
+                                match state.Memory.GetStructFieldCell(sid, fieldName, sp) with
+                                | Error diag -> fault <- Some diag
+                                | Ok cid -> state.Control <- CVal (VCellPtr cid)
+                            | VNull ->
+                                fault <-
+                                    Some (
+                                        Diagnostic.runtime
+                                            DiagnosticCodes.NullDereference
+                                            (sprintf "Tentativa de acessar o campo '%s' em um ponteiro 'nulo'." fieldName)
+                                            sp
+                                            (Some "Verifique se a referência para a estrutura é diferente de 'nulo' antes de usar '->'.")
+                                    )
+                            | VCellPtr _ ->
+                                fault <-
+                                    Some (
+                                        Diagnostic.runtime
+                                            DiagnosticCodes.TypeError
+                                            (sprintf "Não é possível acessar o campo '%s' diretamente em um Ponteiro de célula." fieldName)
+                                            sp
+                                            (Some (sprintf "Use '(*p)->%s' para desreferenciar um ponteiro de célula antes de acessar o campo." fieldName))
+                                    )
+                            | other ->
+                                fault <-
+                                    Some (
+                                        Diagnostic.runtime
+                                            DiagnosticCodes.TypeError
+                                            (sprintf "O operador '->' exige uma estrutura (Estrutura), mas recebeu %s." (typeName other))
+                                            sp
+                                            (Some "Use '->' apenas em referências criadas por construtores de 'estrutura'.")
+                                    )
+                        | KResolveLValAssign (binOpOpt, rhsExpr, assignSpan) :: rest ->
+                            state.Kont <- rest
+                            match value with
+                            | VCellPtr targetCellId ->
+                                match binOpOpt with
+                                | None ->
+                                    state.Kont <- KWriteCell (targetCellId, assignSpan) :: state.Kont
+                                    state.Control <- CExpr rhsExpr
+                                | Some binOp ->
+                                    state.Kont <- KAssignCompound (targetCellId, binOp, assignSpan) :: state.Kont
+                                    state.Control <- CExpr rhsExpr
+                            | other ->
+                                fault <-
+                                    Some (
+                                        Diagnostic.runtime
+                                            DiagnosticCodes.TypeError
+                                            (sprintf "Alvo de atribuição inválido: esperava Ponteiro de célula, recebeu %s." (typeName other))
+                                            assignSpan
+                                            None
+                                    )
+                        | KWriteCell (cid, sp) :: rest ->
+                            state.Kont <- rest
+                            match state.Memory.Write(cid, value, sp) with
+                            | Error diag -> fault <- Some diag
+                            | Ok oldVal ->
+                                state.Metrics <- { state.Metrics with Writes = state.Metrics.Writes + 1L; Steps = state.Metrics.Steps + 1L }
+                                events.Add(CellWritten (cid, oldVal, value))
+                                state.StepCount <- state.StepCount + 1
+                                events.Add(StepCompleted (state.StepCount, sp))
+                                state.Control <- CBlock []
+                                state.CurrentSpan <- nextStmtSpan state.Control state.Kont sp
+                                boundaryReached <- true
+                        | KStructDefaults (structDef, bound, fieldIdx, callSpan) :: rest ->
+                            state.Kont <- rest
+                            bound[fieldIdx] <- Some value
+                            advanceStructDefaults structDef bound (fieldIdx + 1) callSpan
+                        | KIndexTarget (_, _, sp) :: _
+                        | KIndexEval (_, _, sp) :: _
+                        | KVectorLiteral (_, _, sp) :: _
+                        | KForEachInit (_, _, sp) :: _
+                        | KForEachLoop (_, _, _, _, sp) :: _ ->
+                            fault <-
+                                Some (
+                                    Diagnostic.runtime
+                                        DiagnosticCodes.UnsupportedOperation
+                                        "Operações de vetor e 'para ... em ...' serão habilitadas na próxima etapa."
+                                        sp
+                                        None
+                                )
                         | KAndRhs (rhs, sp) :: rest ->
                             match value with
                             | VBool false ->
