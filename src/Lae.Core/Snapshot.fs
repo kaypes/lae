@@ -231,3 +231,284 @@ module Snapshot =
 
         member this.SnapToLatest() =
             this.Seek(snapshots.Count - 1) |> ignore
+
+    module TraceJson =
+        [<Literal>]
+        let SchemaVersion = "1.0"
+
+        let private options indent =
+            JsonSerializerOptions(
+                PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+                DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+                Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+                WriteIndented = indent
+            )
+
+        let private compact = options false
+        let private indented = options true
+
+        let private value =
+            function
+            | VNum amount ->
+                {|
+                    Kind = "num"
+                    Number = box amount
+                    Bool = null
+                    Text = null
+                    TargetId = null
+                |}
+            | VBool truth ->
+                {|
+                    Kind = "bool"
+                    Number = null
+                    Bool = box truth
+                    Text = null
+                    TargetId = null
+                |}
+            | VString text ->
+                {|
+                    Kind = "string"
+                    Number = null
+                    Bool = null
+                    Text = text
+                    TargetId = null
+                |}
+            | other ->
+                let kind, id =
+                    match other with
+                    | VCellPtr(CellId id) -> "cellPtr", box id
+                    | VStructPtr(StructId id) -> "structPtr", box id
+                    | VVectorRef(VectorId id) -> "vectorRef", box id
+                    | _ -> "null", null
+
+                {|
+                    Kind = kind
+                    Number = null
+                    Bool = null
+                    Text = null
+                    TargetId = id
+                |}
+
+        let private target pointer =
+            let shape kind frame structId vector name index alive =
+                box
+                    {|
+                        Kind = kind
+                        FrameId = frame
+                        StructId = structId
+                        VectorId = vector
+                        Name = name
+                        Index = index
+                        Alive = alive
+                    |}
+
+            let blank kind =
+                shape kind null null null null null null
+
+            match pointer with
+            | Some(StackSlot(FrameId id, name, alive)) -> shape "stackSlot" (box id) null null name null (box alive)
+            | Some(StructField(StructId id, name, alive)) ->
+                shape "structField" null (box id) null name null (box alive)
+            | Some(VectorCell(VectorId id, index, alive)) ->
+                shape
+                    "vectorCell"
+                    null
+                    null
+                    (box id)
+                    null
+                    (index |> Option.map box |> Option.defaultValue null)
+                    (box alive)
+            | Some(HeapStruct(StructId id)) -> shape "heapStruct" null (box id) null null null null
+            | Some(HeapVector(VectorId id)) -> shape "heapVector" null null (box id) null null null
+            | Some NullTarget -> blank "nullTarget"
+            | None -> null
+
+        let private origin =
+            function
+            | GlobalVar name ->
+                {|
+                    Kind = "globalVar"
+                    Name = name
+                    FrameId = null
+                    StructId = null
+                    VectorId = null
+                |}
+            | LocalVar(FrameId id, name) ->
+                {|
+                    Kind = "localVar"
+                    Name = name
+                    FrameId = box id
+                    StructId = null
+                    VectorId = null
+                |}
+            | CellOrigin.StructField(StructId id, name) ->
+                {|
+                    Kind = "structField"
+                    Name = name
+                    FrameId = null
+                    StructId = box id
+                    VectorId = null
+                |}
+            | VectorElement(VectorId id) ->
+                {|
+                    Kind = "vectorElement"
+                    Name = null
+                    FrameId = null
+                    StructId = null
+                    VectorId = box id
+                |}
+
+        let private lifetime =
+            function
+            | Global -> "global"
+            | StackFrame(FrameId id) -> $"stackFrame:{id}"
+            | CellLifetime.HeapStruct(StructId id) -> $"heapStruct:{id}"
+            | CellLifetime.HeapVector(VectorId id) -> $"heapVector:{id}"
+
+        let private status =
+            function
+            | ExecutionStatus.Faulted error ->
+                let category =
+                    match error.Category with
+                    | Lexical -> "lexical"
+                    | Syntax -> "syntax"
+                    | Runtime -> "runtime"
+
+                let diagnostic =
+                    {|
+                        Code = error.Code
+                        Category = category
+                        Message = error.Message
+                        Span = error.Span
+                        Hint = Option.toObj error.Hint
+                    |}
+
+                {|
+                    Kind = "faulted"
+                    Diagnostic = box diagnostic
+                |}
+            | current ->
+                {|
+                    Kind = (string current).ToLowerInvariant()
+                    Diagnostic = null
+                |}
+
+        let private historyStatus =
+            function
+            | Active ->
+                {|
+                    Kind = "active"
+                    MaxSnapshots = Nullable<int>()
+                    DroppedSnapshots = Nullable<int>()
+                |}
+            | Disabled ->
+                {|
+                    Kind = "disabled"
+                    MaxSnapshots = Nullable()
+                    DroppedSnapshots = Nullable()
+                |}
+            | Truncated(limit, count) ->
+                {|
+                    Kind = "truncated"
+                    MaxSnapshots = Nullable limit
+                    DroppedSnapshots = Nullable count
+                |}
+            | LimitReached limit ->
+                {|
+                    Kind = "limitReached"
+                    MaxSnapshots = Nullable limit
+                    DroppedSnapshots = Nullable()
+                |}
+
+        let private numbers cells =
+            cells |> Map.map (fun _ (CellId id) -> id)
+
+        let private project (snapshot: ExecutionSnapshot) =
+            let frames =
+                snapshot.Frames
+                |> List.map (fun frame ->
+                    let (FrameId id) = frame.Id
+
+                    {|
+                        Id = id
+                        Name = frame.Name
+                        Variables = numbers frame.Variables
+                        CallSpan = frame.CallSpan
+                    |})
+
+            let cells =
+                [|
+                    for KeyValue(CellId id, cell) in snapshot.Cells ->
+                        {|
+                            Id = id
+                            Value = value cell.Value
+                            FormattedValue = cell.FormattedValue
+                            PointerTarget = target cell.PointerTarget
+                            Alive = cell.Alive
+                            IsConst = cell.IsConst
+                            Origin = origin cell.Origin
+                            Lifetime = lifetime cell.Lifetime
+                        |}
+                |]
+
+            let structs =
+                [|
+                    for KeyValue(StructId id, instance) in snapshot.Structs ->
+                        {|
+                            Id = id
+                            TypeName = instance.TypeName
+                            Fields = numbers instance.Fields
+                            FieldOrder = instance.FieldOrder
+                        |}
+                |]
+
+            let vectors =
+                [|
+                    for KeyValue(VectorId id, vector) in snapshot.Vectors ->
+                        {|
+                            Id = id
+                            Elements = List.map (fun (CellId cell) -> cell) vector.Elements
+                        |}
+                |]
+
+            {|
+                StepIndex = snapshot.StepIndex
+                CurrentSpan = snapshot.CurrentSpan
+                Frames = frames
+                Cells = cells
+                Structs = structs
+                Vectors = vectors
+                Output = snapshot.Output
+                Status = status snapshot.Status
+                Metrics = snapshot.Metrics
+            |}
+
+        let private encode indent model =
+            JsonSerializer.Serialize(model, if indent then indented else compact)
+
+        let serializeSnapshot indent snapshot =
+            encode
+                indent
+                {|
+                    SchemaVersion = SchemaVersion
+                    Snapshot = project snapshot
+                |}
+
+        let serializeTrace
+            indent
+            traceStatus
+            finalStatus
+            (metrics: MetricsReport)
+            (output: IReadOnlyList<string>)
+            snapshots
+            =
+            encode
+                indent
+                {|
+                    SchemaVersion = SchemaVersion
+                    TraceStatus = historyStatus traceStatus
+                    FinalStatus = status finalStatus
+                    Metrics = metrics
+                    Output = output
+                    Snapshots = snapshots |> Seq.map project |> Seq.toArray
+                |}
