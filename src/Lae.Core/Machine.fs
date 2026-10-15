@@ -1,5 +1,6 @@
 namespace Lae.Core
 
+open System
 open System.Collections.Generic
 open Lae.Core.Diagnostics
 open Lae.Core.Ast
@@ -133,6 +134,7 @@ module Machine =
                 | KSeq (s :: _) -> Some (Stmt.span s)
                 | KWhileLoop (_, _, whileSpan) -> Some whileSpan
                 | KForRangeLoop (_, _, _, _, _, forSpan) -> Some forSpan
+                | KForEachLoop (_, _, _, _, forSpan) -> Some forSpan
                 | KReturnFrame (_, _, callSpan) -> Some callSpan
                 | _ -> None)
             |> Option.defaultValue fallback
@@ -372,6 +374,65 @@ module Machine =
           NextFrameId = 1
           AllocsSinceGc = 0 }
 
+    let private requireExactInt32 (value: Value) (label: string) (span: SourceSpan) : Result<int, Diagnostic> =
+        match value with
+        | VNum n ->
+            if isExactInteger n && n >= float Int32.MinValue && n <= float Int32.MaxValue then
+                Ok (int n)
+            else
+                Error (
+                    Diagnostic.runtime
+                        DiagnosticCodes.IntegerRequired
+                        (sprintf "O %s exige um número inteiro exato, mas recebeu %s." label (formatValue (VNum n)))
+                        span
+                        (Some "Use um número inteiro sem casas decimais (ex.: 0, 1, 2).")
+                )
+        | other ->
+            Error (
+                Diagnostic.runtime
+                    DiagnosticCodes.TypeError
+                    (sprintf "O %s exige um número inteiro (Num), mas recebeu %s." label (typeName other))
+                    span
+                    (Some "Passe uma expressão numérica inteira para o índice.")
+            )
+
+    /// Collects live roots from CallStack, Control, and Kont, then sweeps unreachable
+    /// heap structs, vectors, cycles, and dead cells from CellStore (T-03-05).
+    let collectGarbage (state: MachineState) : int =
+        let rootCells = ResizeArray<CellId>()
+        for frame in state.CallStack do
+            for cid in frame.Locals.Values do
+                rootCells.Add(cid)
+
+        let rootValues = ResizeArray<Value>()
+        match state.Control with
+        | CVal v -> rootValues.Add(v)
+        | _ -> ()
+
+        for k in state.Kont do
+            match k with
+            | KBinOpEval (_, leftVal, _) -> rootValues.Add(leftVal)
+            | KCallArgs (_, evalRev, _, _) ->
+                for a in evalRev do
+                    rootValues.Add(a.Value)
+            | KVectorLiteral (evalRev, _, _) ->
+                for v in evalRev do
+                    rootValues.Add(v)
+            | KStructDefaults (_, bound, _, _) ->
+                for vOpt in bound do
+                    match vOpt with
+                    | Some v -> rootValues.Add(v)
+                    | None -> ()
+            | KIndexEval (vid, _, _) -> rootValues.Add(VVectorRef vid)
+            | KForEachLoop (_, vid, _, _, _) -> rootValues.Add(VVectorRef vid)
+            | KWriteCell (cid, _) -> rootValues.Add(VCellPtr cid)
+            | KAssignCompound (cid, _, _) -> rootValues.Add(VCellPtr cid)
+            | _ -> ()
+
+        let swept = state.Memory.CollectUnreachable(rootValues, rootCells)
+        state.AllocsSinceGc <- 0
+        swept
+
     /// Advances the pure iterative CEK machine by one macro-step (statement or function entry/return per D-09).
     /// Zero .NET call-stack recursion, zero OS threads.
     let step (state: MachineState) : StepOutcome =
@@ -423,6 +484,7 @@ module Machine =
                     events.Add(CallExited (fnName, frameId, retVal, retSpan))
                     events.Add(StepCompleted (state.StepCount, retSpan))
                     state.Control <- CVal retVal
+                    collectGarbage state |> ignore
                     state.CurrentSpan <- nextStmtSpan state.Control state.Kont callSpan
                     boundaryReached <- true
 
@@ -465,6 +527,57 @@ module Machine =
                     state.CurrentSpan <- nextStmtSpan state.Control state.Kont forSpan
                     boundaryReached <- true
 
+            let enterForEachIteration
+                (varName: string)
+                (vid: VectorId)
+                (index: int)
+                (body: Stmt list)
+                (forSpan: SourceSpan) =
+                match state.Memory.TryGetVector(vid) with
+                | None ->
+                    fault <-
+                        Some (
+                            Diagnostic.runtime
+                                DiagnosticCodes.InvalidCellAccess
+                                "Tentativa de iterar ('para ... em ...') sobre um vetor inexistente ou já coletado."
+                                forSpan
+                                (Some "Verifique se a referência para o vetor ainda é válida.")
+                        )
+                | Some vec ->
+                    if index < vec.Elements.Count then
+                        match state.Memory.Read(vec.Elements[index], forSpan) with
+                        | Error diag -> fault <- Some diag
+                        | Ok elemVal ->
+                            let topFrame = List.head state.CallStack
+                            match topFrame.Locals.TryGetValue(varName) with
+                            | true, existingId ->
+                                match state.Memory.Write(existingId, elemVal, forSpan) with
+                                | Error diag -> fault <- Some diag
+                                | Ok oldVal ->
+                                    state.Metrics <- { state.Metrics with Writes = state.Metrics.Writes + 1L }
+                                    events.Add(CellWritten (existingId, oldVal, elemVal))
+                                    state.Kont <- KForEachLoop (varName, vid, index + 1, body, forSpan) :: state.Kont
+                                    state.Control <- CBlock body
+                            | false, _ ->
+                                let origin, lifetime =
+                                    if topFrame.Id = FrameId 0 then
+                                        GlobalVar varName, Global
+                                    else
+                                        LocalVar (topFrame.Id, varName), StackFrame topFrame.Id
+                                let cell = state.Memory.Allocate(elemVal, false, origin, lifetime)
+                                topFrame.Locals[varName] <- cell.Id
+                                state.Metrics <- { state.Metrics with Allocations = state.Metrics.Allocations + 1L }
+                                events.Add(CellAllocated (cell.Id, origin, elemVal))
+                                state.Kont <- KForEachLoop (varName, vid, index + 1, body, forSpan) :: state.Kont
+                                state.Control <- CBlock body
+                    else
+                        state.StepCount <- state.StepCount + 1
+                        state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                        events.Add(StepCompleted (state.StepCount, forSpan))
+                        state.Control <- CBlock []
+                        state.CurrentSpan <- nextStmtSpan state.Control state.Kont forSpan
+                        boundaryReached <- true
+
             let unwindBreak (breakSpan: SourceSpan) =
                 let mutable foundLoop = false
                 let mutable hitBoundary = false
@@ -476,7 +589,8 @@ module Machine =
                     | KReturnFrame _ :: _ ->
                         hitBoundary <- true
                     | KWhileLoop _ :: tail
-                    | KForRangeLoop _ :: tail ->
+                    | KForRangeLoop _ :: tail
+                    | KForEachLoop _ :: tail ->
                         foundLoop <- true
                         remainingKont <- tail
                     | _ :: tail ->
@@ -501,7 +615,7 @@ module Machine =
                     boundaryReached <- true
 
             let unwindContinue (contSpan: SourceSpan) =
-                let mutable foundLoop: Choice<Expr * Stmt list * SourceSpan, string * int64 * int64 * int64 * Stmt list * SourceSpan> option = None
+                let mutable foundLoop: Choice<Expr * Stmt list * SourceSpan, string * int64 * int64 * int64 * Stmt list * SourceSpan, string * VectorId * int * Stmt list * SourceSpan> option = None
                 let mutable hitBoundary = false
                 let mutable remainingKont = state.Kont
                 while foundLoop.IsNone && not hitBoundary do
@@ -511,10 +625,13 @@ module Machine =
                     | KReturnFrame _ :: _ ->
                         hitBoundary <- true
                     | KWhileLoop (condExpr, body, whileSpan) :: tail ->
-                        foundLoop <- Some (Choice1Of2 (condExpr, body, whileSpan))
+                        foundLoop <- Some (Choice1Of3 (condExpr, body, whileSpan))
                         remainingKont <- tail
                     | KForRangeLoop (varName, nextVal, endVal, stepVal, body, forSpan) :: tail ->
-                        foundLoop <- Some (Choice2Of2 (varName, nextVal, endVal, stepVal, body, forSpan))
+                        foundLoop <- Some (Choice2Of3 (varName, nextVal, endVal, stepVal, body, forSpan))
+                        remainingKont <- tail
+                    | KForEachLoop (varName, vid, nextIdx, body, forSpan) :: tail ->
+                        foundLoop <- Some (Choice3Of3 (varName, vid, nextIdx, body, forSpan))
                         remainingKont <- tail
                     | _ :: tail ->
                         remainingKont <- tail
@@ -529,7 +646,7 @@ module Machine =
                                 contSpan
                                 (Some "Mova a instrução 'continue' para dentro de um laço na mesma função.")
                         )
-                | Some (Choice1Of2 (condExpr, body, whileSpan)) ->
+                | Some (Choice1Of3 (condExpr, body, whileSpan)) ->
                     state.Kont <- KWhileCond (condExpr, body, whileSpan) :: remainingKont
                     state.StepCount <- state.StepCount + 1
                     state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
@@ -537,8 +654,16 @@ module Machine =
                     state.Control <- CExpr condExpr
                     state.CurrentSpan <- whileSpan
                     boundaryReached <- true
-                | Some (Choice2Of2 (varName, nextVal, endVal, stepVal, body, forSpan)) ->
+                | Some (Choice2Of3 (varName, nextVal, endVal, stepVal, body, forSpan)) ->
                     state.Kont <- KForRangeLoop (varName, nextVal, endVal, stepVal, body, forSpan) :: remainingKont
+                    state.StepCount <- state.StepCount + 1
+                    state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                    events.Add(StepCompleted (state.StepCount, contSpan))
+                    state.Control <- CBlock []
+                    state.CurrentSpan <- forSpan
+                    boundaryReached <- true
+                | Some (Choice3Of3 (varName, vid, nextIdx, body, forSpan)) ->
+                    state.Kont <- KForEachLoop (varName, vid, nextIdx, body, forSpan) :: remainingKont
                     state.StepCount <- state.StepCount + 1
                     state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
                     events.Add(StepCompleted (state.StepCount, contSpan))
@@ -620,24 +745,27 @@ module Machine =
                     state.Control <- CVal (VStructPtr instance.Id)
 
             let invokeCallee (calleeName: string) (evalArgs: EvaluatedArg list) (callSpan: SourceSpan) =
-                if calleeName = "imprima" then
-                    match evalArgs |> List.tryFind (fun a -> a.Name.IsSome) with
-                    | Some namedArg ->
-                        fault <-
-                            Some (
-                                Diagnostic.runtime
-                                    DiagnosticCodes.TypeError
-                                    "A função nativa 'imprima' não aceita argumentos nomeados."
-                                    namedArg.Span
-                                    (Some "Passe argumentos posicionais para 'imprima(...)'.")
-                            )
-                    | None ->
-                        let argVals = evalArgs |> List.map (fun a -> a.Value)
-                        let line = evalImprima argVals state.Builtins
+                let builtinArgs = evalArgs |> List.map (fun a -> a.Name, a.Value, a.Span)
+                match Builtins.tryEvalBuiltin calleeName builtinArgs state.Memory state.Builtins callSpan with
+                | Some (Ok outcome) ->
+                    for m in outcome.Mutations do
+                        match m with
+                        | Allocated (cid, origin, v) -> events.Add(CellAllocated (cid, origin, v))
+                        | Written (cid, oldV, newV) -> events.Add(CellWritten (cid, oldV, newV))
+                        | Invalidated cid -> events.Add(CellInvalidated cid)
+                    outcome.OutputLine
+                    |> Option.iter (fun line ->
                         state.Output.Add(line)
-                        events.Add(OutputWritten (line, callSpan))
-                        state.Control <- CVal VNull
-                else
+                        events.Add(OutputWritten (line, callSpan)))
+                    state.Metrics <-
+                        { state.Metrics with
+                            Allocations = state.Metrics.Allocations + outcome.Allocations
+                            Operations = state.Metrics.Operations + outcome.Operations }
+                    state.AllocsSinceGc <- state.AllocsSinceGc + int outcome.Allocations
+                    state.Control <- CVal outcome.Value
+                | Some (Error diag) ->
+                    fault <- Some diag
+                | None ->
                     match state.Structs.TryGetValue(calleeName) with
                     | true, structDef ->
                         match bindStructArgs structDef evalArgs callSpan with
@@ -728,6 +856,10 @@ module Machine =
                             state.Kont <- tail
                             state.CurrentSpan <- forSpan
                             enterForRangeIteration varName nextVal endVal stepVal body forSpan
+                        | KForEachLoop (varName, vid, nextIdx, body, forSpan) :: tail ->
+                            state.Kont <- tail
+                            state.CurrentSpan <- forSpan
+                            enterForEachIteration varName vid nextIdx body forSpan
                         | KReturnFrame (_, _, callSpan) :: _ ->
                             // Implicit return nulo when falling off end of function body
                             popReturnFrame VNull callSpan
@@ -804,6 +936,9 @@ module Machine =
                         | SForRange (varName, startExpr, endExpr, stepExprOpt, body, forSpan) ->
                             state.Kont <- KForRangeStart (varName, endExpr, stepExprOpt, body, forSpan) :: state.Kont
                             state.Control <- CExpr startExpr
+                        | SForEach (varName, iterableExpr, body, forSpan) ->
+                            state.Kont <- KForEachInit (varName, body, forSpan) :: state.Kont
+                            state.Control <- CExpr iterableExpr
                         | SFuncDecl (name, parameters, _returnType, body, fnSpan) ->
                             state.Functions[name] <-
                                 { Name = name
@@ -845,15 +980,6 @@ module Machine =
                             state.Control <- CExpr guardExpr
                         | SContinue (None, contSpan) ->
                             unwindContinue contSpan
-                        | _ ->
-                            fault <-
-                                Some (
-                                    Diagnostic.runtime
-                                        DiagnosticCodes.UnsupportedOperation
-                                        "Instrução ainda não implementada nesta etapa."
-                                        sp
-                                        None
-                                )
 
                     | CExpr expr ->
                         match expr with
@@ -888,6 +1014,20 @@ module Machine =
                         | EFieldAccess (objExpr, fieldName, sp) ->
                             state.Kont <- KFieldAccess (fieldName, sp) :: state.Kont
                             state.Control <- CExpr objExpr
+                        | EIndex (vecExpr, idxExpr, sp) ->
+                            state.Kont <- KIndexTarget (idxExpr, false, sp) :: state.Kont
+                            state.Control <- CExpr vecExpr
+                        | EVectorLiteral ([], _) ->
+                            let vec, _ = state.Memory.AllocateVector([])
+                            state.Metrics <-
+                                { state.Metrics with
+                                    Allocations = state.Metrics.Allocations + 1L
+                                    Operations = state.Metrics.Operations + 1L }
+                            state.AllocsSinceGc <- state.AllocsSinceGc + 1
+                            state.Control <- CVal (VVectorRef vec.Id)
+                        | EVectorLiteral (first :: rest, sp) ->
+                            state.Kont <- KVectorLiteral ([], rest, sp) :: state.Kont
+                            state.Control <- CExpr first
                         | EBinOp (BinOp.And, lhs, rhs, sp) ->
                             state.Kont <- KAndRhs (rhs, sp) :: state.Kont
                             state.Control <- CExpr lhs
@@ -1087,19 +1227,75 @@ module Machine =
                             state.Kont <- rest
                             bound[fieldIdx] <- Some value
                             advanceStructDefaults structDef bound (fieldIdx + 1) callSpan
-                        | KIndexTarget (_, _, sp) :: _
-                        | KIndexEval (_, _, sp) :: _
-                        | KVectorLiteral (_, _, sp) :: _
-                        | KForEachInit (_, _, sp) :: _
-                        | KForEachLoop (_, _, _, _, sp) :: _ ->
-                            fault <-
-                                Some (
-                                    Diagnostic.runtime
-                                        DiagnosticCodes.UnsupportedOperation
-                                        "Operações de vetor e 'para ... em ...' serão habilitadas na próxima etapa."
-                                        sp
-                                        None
-                                )
+                        | KVectorLiteral (evalRev, remaining, sp) :: rest ->
+                            let nextRev = value :: evalRev
+                            match remaining with
+                            | nextExpr :: tail ->
+                                state.Kont <- KVectorLiteral (nextRev, tail, sp) :: rest
+                                state.Control <- CExpr nextExpr
+                            | [] ->
+                                state.Kont <- rest
+                                let elems = List.rev nextRev
+                                let vec, mutations = state.Memory.AllocateVector(elems)
+                                for m in mutations do
+                                    match m with
+                                    | Allocated (cid, origin, v) -> events.Add(CellAllocated (cid, origin, v))
+                                    | Written (cid, oldV, newV) -> events.Add(CellWritten (cid, oldV, newV))
+                                    | Invalidated cid -> events.Add(CellInvalidated cid)
+                                state.Metrics <-
+                                    { state.Metrics with
+                                        Allocations = state.Metrics.Allocations + 1L + int64 elems.Length
+                                        Operations = state.Metrics.Operations + 1L }
+                                state.AllocsSinceGc <- state.AllocsSinceGc + 1
+                                state.Control <- CVal (VVectorRef vec.Id)
+                        | KIndexTarget (idxExpr, isAddr, sp) :: rest ->
+                            state.Kont <- rest
+                            match value with
+                            | VVectorRef vid ->
+                                state.Kont <- KIndexEval (vid, isAddr, sp) :: state.Kont
+                                state.Control <- CExpr idxExpr
+                            | other ->
+                                fault <-
+                                    Some (
+                                        Diagnostic.runtime
+                                            DiagnosticCodes.TypeError
+                                            (sprintf "Indexação '[]' exige um vetor (Vetor), mas recebeu %s." (typeName other))
+                                            sp
+                                            (Some "Aplique '[indice]' apenas a vetores.")
+                                    )
+                        | KIndexEval (vid, isAddr, sp) :: rest ->
+                            state.Kont <- rest
+                            match requireExactInt32 value "índice de vetor" sp with
+                            | Error diag -> fault <- Some diag
+                            | Ok idx ->
+                                state.Metrics <- { state.Metrics with Operations = state.Metrics.Operations + 1L }
+                                match state.Memory.GetVectorElementCell(vid, idx, sp) with
+                                | Error diag -> fault <- Some diag
+                                | Ok cid ->
+                                    if isAddr then
+                                        state.Control <- CVal (VCellPtr cid)
+                                    else
+                                        match state.Memory.Read(cid, sp) with
+                                        | Ok elemVal -> state.Control <- CVal elemVal
+                                        | Error diag -> fault <- Some diag
+                        | KForEachInit (varName, body, forSpan) :: rest ->
+                            state.Kont <- rest
+                            match value with
+                            | VVectorRef vid ->
+                                enterForEachIteration varName vid 0 body forSpan
+                            | other ->
+                                fault <-
+                                    Some (
+                                        Diagnostic.runtime
+                                            DiagnosticCodes.TypeError
+                                            (sprintf "O laço 'para ... em ...' exige um vetor (Vetor), mas recebeu %s." (typeName other))
+                                            forSpan
+                                            (Some "Use um vetor (ex.: 'para x em v:') ou um intervalo ('para i em 0..n:').")
+                                    )
+                        | KForEachLoop (varName, vid, nextIdx, body, forSpan) :: rest ->
+                            state.Kont <- rest
+                            state.CurrentSpan <- forSpan
+                            enterForEachIteration varName vid nextIdx body forSpan
                         | KAndRhs (rhs, sp) :: rest ->
                             match value with
                             | VBool false ->
@@ -1151,6 +1347,16 @@ module Machine =
                         | KBinOpRight (op, rhs, sp) :: rest ->
                             state.Kont <- KBinOpEval (op, value, sp) :: rest
                             state.Control <- CExpr rhs
+                        | KBinOpEval (BinOp.In, leftVal, sp) :: rest ->
+                            state.Kont <- rest
+                            match evalInOp state.Memory leftVal value sp with
+                            | Ok (res, cmpCount) ->
+                                state.Metrics <-
+                                    { state.Metrics with
+                                        Comparisons = state.Metrics.Comparisons + cmpCount
+                                        Operations = state.Metrics.Operations + max 1L cmpCount }
+                                state.Control <- CVal res
+                            | Error diag -> fault <- Some diag
                         | KBinOpEval (op, leftVal, sp) :: rest ->
                             state.Kont <- rest
                             state.Metrics <-
@@ -1443,6 +1649,8 @@ module Machine =
                 events.Add(ExecutionEvent.Faulted diag)
                 Failed (diag, List.ofSeq events)
             | None ->
+                if state.AllocsSinceGc >= 256 then
+                    collectGarbage state |> ignore
                 match state.Status with
                 | Completed -> Finished (state.StepCount, List.ofSeq events)
                 | _ ->
