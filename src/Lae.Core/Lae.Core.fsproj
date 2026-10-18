@@ -28,5 +28,6 @@
     <Compile Include="Bytecode.fs" />
     <Compile Include="Machine.fs" />
     <Compile Include="Snapshot.fs" />
+    <Compile Include="Api.fs" />
   </ItemGroup>
 </Project>
