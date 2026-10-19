@@ -27,6 +27,7 @@
     <Compile Include="ControlFlowTests.fs" />
     <Compile Include="StructPointerTests.fs" />
     <Compile Include="VectorBuiltinTests.fs" />
+    <Compile Include="MemorySnapshotTests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
 </Project>
