@@ -211,7 +211,7 @@ module Memory =
         let message =
             match cell.Origin with
             | LocalVar(_, name) -> $"Uso de referência escapante: a variável local '{name}' já saiu de escopo."
-            | VectorElement _ -> "A célula do vetor foi invalidada por 'remover'."
+            | VectorElement _ -> "A célula do vetor foi removida pela função 'remover'."
             | _ -> "A célula já foi invalidada."
 
         problem DiagnosticCodes.InvalidCellAccess message "Acesse apenas células vivas." span

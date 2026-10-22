@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Lae.Core/Lae.Core.fsproj" />
+    <ProjectReference Include="../Lae.CSharpTests/Lae.CSharpTests.csproj" />
     <PackageReference Include="Expecto" Version="11.1.1" />
     <PackageReference Include="Expecto.FsCheck" Version="11.1.1" />
   </ItemGroup>
@@ -16,6 +17,15 @@
     <Compile Include="MemoryTests.fs" />
     <Compile Include="BuiltinsTests.fs" />
     <Compile Include="RuntimeTests.fs" />
+    <Compile Include="TracerTests.fs" />
+    <Compile Include="MachineTests.fs" />
+    <Compile Include="ControlFlowTests.fs" />
+    <Compile Include="StructPointerTests.fs" />
+    <Compile Include="VectorBuiltinTests.fs" />
+    <Compile Include="MemorySnapshotTests.fs" />
+    <Compile Include="MetricsTests.fs" />
+    <Compile Include="TraceJsonTests.fs" />
+    <Compile Include="ReplSessionTests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
 </Project>
