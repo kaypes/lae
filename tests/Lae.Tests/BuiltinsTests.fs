@@ -87,7 +87,8 @@ let builtinsTests =
             match evalSome "tamanho" [ pos (VVectorRef vec.Id) ] store BuiltinContext.empty with
             | Ok o ->
                 Expect.equal o.Value (VNum 3.0) "tamanho de vetor com 3 elementos"
-                Expect.equal o.Operations 1L "Operações = 1"
+                Expect.equal o.MetricsDelta.VectorLengthOps 1L "VectorLengthOps = 1"
+                Expect.equal o.MetricsDelta.TotalOperations 1L "Operações = 1"
             | Error d -> failtestf "Erro inesperado: %A" d
 
             match evalSome "tamanho" [ pos (VString "algoritmo") ] store BuiltinContext.empty with
@@ -106,8 +107,9 @@ let builtinsTests =
             match evalSome "adicionar" [ pos (VVectorRef vec.Id); pos (VNum 40.0) ] store BuiltinContext.empty with
             | Ok o ->
                 Expect.equal o.Value VNull "adicionar retorna nulo"
-                Expect.equal o.Allocations 1L "Aloca 1 célula"
-                Expect.equal o.Operations 1L "Operações = 1"
+                Expect.equal o.MetricsDelta.VectorAppendOps 1L "VectorAppendOps = 1"
+                Expect.equal o.MetricsDelta.Allocations 1L "Aloca 1 célula"
+                Expect.equal o.MetricsDelta.TotalOperations 1L "Operações = 1"
                 Expect.equal o.Mutations.Length 1 "1 mutação de alocação"
             | Error d -> failtestf "Erro inesperado: %A" d
 
@@ -115,16 +117,20 @@ let builtinsTests =
             match evalSome "inserir" [ pos (VVectorRef vec.Id); pos (VNum 1.0); pos (VNum 20.0) ] store BuiltinContext.empty with
             | Ok o ->
                 Expect.equal o.Value VNull "inserir retorna nulo"
-                Expect.equal o.Allocations 1L "Aloca 1 célula"
-                Expect.equal o.Operations 3L "2 deslocamentos + 1 = 3 operações"
+                Expect.equal o.MetricsDelta.VectorInsertOps 1L "VectorInsertOps = 1"
+                Expect.equal o.MetricsDelta.VectorShifts 2L "2 deslocamentos"
+                Expect.equal o.MetricsDelta.Allocations 1L "Aloca 1 célula"
+                Expect.equal o.MetricsDelta.TotalOperations 3L "2 deslocamentos + 1 = 3 operações"
             | Error d -> failtestf "Erro inesperado: %A" d
 
             // remover at index 1 (shifts 2 elements -> ops = 3)
             match evalSome "remover" [ pos (VVectorRef vec.Id); pos (VNum 1.0) ] store BuiltinContext.empty with
             | Ok o ->
                 Expect.equal o.Value (VNum 20.0) "remover retorna elemento removido"
-                Expect.equal o.Allocations 0L "Não aloca célula"
-                Expect.equal o.Operations 3L "2 deslocamentos + 1 = 3 operações"
+                Expect.equal o.MetricsDelta.VectorRemoveOps 1L "VectorRemoveOps = 1"
+                Expect.equal o.MetricsDelta.VectorShifts 2L "2 deslocamentos"
+                Expect.equal o.MetricsDelta.Allocations 0L "Não aloca célula"
+                Expect.equal o.MetricsDelta.TotalOperations 3L "2 deslocamentos + 1 = 3 operações"
                 Expect.equal o.Mutations.Length 1 "1 mutação de invalidação"
             | Error d -> failtestf "Erro inesperado: %A" d
 

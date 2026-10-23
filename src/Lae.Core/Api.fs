@@ -13,7 +13,13 @@ module Api =
     /// Stateful stepping session over a parsed lae program with immutable snapshot history.
     /// Zero direct console I/O; safe to embed in CLI, web APIs, desktop apps, and Blazor.
     type ExecutionSession internal (state: MachineState) =
-        let history = SnapshotHistory(SnapshotBuilder.capture state)
+        let captureSnapshot () =
+            state.InterpreterMetrics <-
+                { state.InterpreterMetrics with
+                    SnapshotsCaptured = state.InterpreterMetrics.SnapshotsCaptured + 1L }
+            SnapshotBuilder.capture state
+
+        let history = SnapshotHistory(captureSnapshot ())
         let eventLog = ResizeArray<ExecutionEvent>()
 
         let recordEvents (evts: ExecutionEvent list) =
@@ -47,7 +53,9 @@ module Api =
         member _.History: IReadOnlyList<ExecutionSnapshot> = history.All
         member _.Events: IReadOnlyList<ExecutionEvent> = eventLog.AsReadOnly() :> IReadOnlyList<ExecutionEvent>
         member _.Status: ExecutionStatus = state.Status
-        member _.Metrics: CostMetrics = state.Metrics
+        member _.DsaMetrics: DsaMetrics = state.DsaMetrics
+        member _.InterpreterMetrics: InterpreterMetrics = state.InterpreterMetrics
+        member _.Metrics: MetricsReport = Machine.metricsReport state
 
         member _.AddBreakpoint(line: int) : unit =
             state.Breakpoints.Add(line) |> ignore
@@ -70,18 +78,18 @@ module Api =
             match outcome with
             | Stepped (_, evts) ->
                 recordEvents evts
-                history.Append(SnapshotBuilder.capture state)
+                history.Append(captureSnapshot ())
             | Finished (_, evts) ->
                 recordEvents evts
                 if history.Current.Status <> Completed then
-                    history.Append(SnapshotBuilder.capture state)
+                    history.Append(captureSnapshot ())
             | Failed (_, evts) ->
                 recordEvents evts
-                history.Append(SnapshotBuilder.capture state)
+                history.Append(captureSnapshot ())
             | HitBreakpoint (_, evts)
             | StoppedPaused (_, evts) ->
                 recordEvents evts
-                history.Append(SnapshotBuilder.capture state)
+                history.Append(captureSnapshot ())
             outcome
 
         member this.StepInto() : StepOutcome =

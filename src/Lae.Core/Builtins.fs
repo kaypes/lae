@@ -4,6 +4,7 @@ open System
 open System.Globalization
 open Lae.Core.Diagnostics
 open Lae.Core.Memory
+open Lae.Core.Metrics
 
 module Builtins =
 
@@ -21,8 +22,7 @@ module Builtins =
         { Value: Value
           Mutations: CellMutation list
           OutputLine: string option
-          Allocations: int64
-          Operations: int64 }
+          MetricsDelta: DsaMetricDelta }
 
     /// Formats arguments for `imprima(...)` using CultureInfo.InvariantCulture and dispatches to the injected sink.
     let evalImprima (args: Value list) (ctx: BuiltinContext) : string =
@@ -96,8 +96,7 @@ module Builtins =
                     { Value = VNull
                       Mutations = []
                       OutputLine = Some line
-                      Allocations = 0L
-                      Operations = 1L })
+                      MetricsDelta = { DsaMetricDelta.zero with TotalOperations = 1L } })
             Some res
 
         | "afirme" ->
@@ -111,8 +110,7 @@ module Builtins =
                             { Value = VNull
                               Mutations = []
                               OutputLine = None
-                              Allocations = 0L
-                              Operations = 1L }
+                              MetricsDelta = { DsaMetricDelta.zero with TotalOperations = 1L } }
                     | [ (VBool false, _) ] ->
                         Error (
                             Diagnostic.runtime
@@ -153,15 +151,13 @@ module Builtins =
                             { Value = VNum (float len)
                               Mutations = []
                               OutputLine = None
-                              Allocations = 0L
-                              Operations = 1L })
+                              MetricsDelta = { DsaMetricDelta.zero with VectorLengthOps = 1L; TotalOperations = 1L } })
                     | [ (VString s, _) ] ->
                         Ok
                             { Value = VNum (float s.Length)
                               Mutations = []
                               OutputLine = None
-                              Allocations = 0L
-                              Operations = 1L }
+                              MetricsDelta = { DsaMetricDelta.zero with VectorLengthOps = 1L; TotalOperations = 1L } }
                     | [ (other, argSpan) ] ->
                         Error (
                             Diagnostic.runtime
@@ -185,8 +181,7 @@ module Builtins =
                             { Value = VNull
                               Mutations = muts
                               OutputLine = None
-                              Allocations = 1L
-                              Operations = 1L })
+                              MetricsDelta = { DsaMetricDelta.zero with VectorAppendOps = 1L; Allocations = 1L; TotalOperations = 1L } })
                     | [ (other, vecSpan); _ ] ->
                         Error (
                             Diagnostic.runtime
@@ -211,8 +206,12 @@ module Builtins =
                             { Value = VNull
                               Mutations = muts
                               OutputLine = None
-                              Allocations = 1L
-                              Operations = int64 shifts + 1L })
+                              MetricsDelta =
+                                  { DsaMetricDelta.zero with
+                                      VectorInsertOps = 1L
+                                      VectorShifts = int64 shifts
+                                      Allocations = 1L
+                                      TotalOperations = int64 shifts + 1L } })
                     | [ (other, vecSpan); _; _ ] ->
                         Error (
                             Diagnostic.runtime
@@ -237,8 +236,11 @@ module Builtins =
                             { Value = removedVal
                               Mutations = muts
                               OutputLine = None
-                              Allocations = 0L
-                              Operations = int64 shifts + 1L })
+                              MetricsDelta =
+                                  { DsaMetricDelta.zero with
+                                      VectorRemoveOps = 1L
+                                      VectorShifts = int64 shifts
+                                      TotalOperations = int64 shifts + 1L } })
                     | [ (other, vecSpan); _ ] ->
                         Error (
                             Diagnostic.runtime
@@ -262,8 +264,7 @@ module Builtins =
                                 { Value = VNum (normalizeZero n)
                                   Mutations = []
                                   OutputLine = None
-                                  Allocations = 0L
-                                  Operations = 1L }
+                                  MetricsDelta = { DsaMetricDelta.zero with TotalOperations = 1L } }
                         else
                             Error (
                                 Diagnostic.runtime
@@ -284,8 +285,7 @@ module Builtins =
                                 { Value = VNum (normalizeZero parsed)
                                   Mutations = []
                                   OutputLine = None
-                                  Allocations = 0L
-                                  Operations = 1L }
+                                  MetricsDelta = { DsaMetricDelta.zero with TotalOperations = 1L } }
                         else
                             Error (
                                 Diagnostic.runtime

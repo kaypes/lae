@@ -3,6 +3,7 @@ namespace Lae.Core
 open System.Collections.Generic
 open Lae.Core.Diagnostics
 open Lae.Core.Memory
+open Lae.Core.Metrics
 open Lae.Core.Machine
 
 module Snapshot =
@@ -49,7 +50,8 @@ module Snapshot =
           Structs: Map<StructId, StructSnapshot>
           Vectors: Map<VectorId, VectorSnapshot>
           Output: string list
-          Status: ExecutionStatus }
+          Status: ExecutionStatus
+          Metrics: MetricsReport }
 
     [<RequireQualifiedAccess>]
     module SnapshotBuilder =
@@ -150,7 +152,8 @@ module Snapshot =
               Structs = structs
               Vectors = vectors
               Output = List.ofSeq state.Output
-              Status = state.Status }
+              Status = state.Status
+              Metrics = Machine.metricsReport state }
 
     /// Immutable snapshot history with a read-only navigation cursor (D-10).
     /// Moving the cursor via StepBack/Seek never mutates live MachineState.

@@ -111,7 +111,8 @@ module Machine =
           Functions: Dictionary<string, FunctionDef>
           Structs: Dictionary<string, StructDef>
           Memory: CellStore
-          mutable Metrics: CostMetrics
+          mutable DsaMetrics: DsaMetrics
+          mutable InterpreterMetrics: InterpreterMetrics
           Limits: ExecutionLimits
           Builtins: BuiltinContext
           mutable StepCount: int
@@ -362,7 +363,8 @@ module Machine =
           Functions = Dictionary<string, FunctionDef>()
           Structs = Dictionary<string, StructDef>()
           Memory = CellStore()
-          Metrics = CostMetrics.empty
+          DsaMetrics = DsaMetrics.empty
+          InterpreterMetrics = InterpreterMetrics.empty
           Limits = limits
           Builtins = builtins
           StepCount = 0
@@ -395,6 +397,10 @@ module Machine =
                     span
                     (Some "Passe uma expressão numérica inteira para o índice.")
             )
+
+    let metricsReport (state: MachineState) : MetricsReport =
+        { Dsa = state.DsaMetrics
+          Interpreter = state.InterpreterMetrics }
 
     /// Collects live roots from CallStack, Control, and Kont, then sweeps unreachable
     /// heap structs, vectors, cycles, and dead cells from CellStore (T-03-05).
@@ -431,6 +437,10 @@ module Machine =
 
         let swept = state.Memory.CollectUnreachable(rootValues, rootCells)
         state.AllocsSinceGc <- 0
+        state.InterpreterMetrics <-
+            { state.InterpreterMetrics with
+                GcCollections = state.InterpreterMetrics.GcCollections + 1L
+                GcSweptObjects = state.InterpreterMetrics.GcSweptObjects + int64 swept }
         swept
 
     /// Advances the pure iterative CEK machine by one macro-step (statement or function entry/return per D-09).
@@ -480,7 +490,7 @@ module Machine =
                     for cid in invalidatedIds do
                         events.Add(CellInvalidated cid)
                     state.StepCount <- state.StepCount + 1
-                    state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                    state.InterpreterMetrics <- { state.InterpreterMetrics with TotalSteps = state.InterpreterMetrics.TotalSteps + 1L }
                     events.Add(CallExited (fnName, frameId, retVal, retSpan))
                     events.Add(StepCompleted (state.StepCount, retSpan))
                     state.Control <- CVal retVal
@@ -503,7 +513,7 @@ module Machine =
                         match state.Memory.Write(existingId, numVal, forSpan) with
                         | Error diag -> fault <- Some diag
                         | Ok oldVal ->
-                            state.Metrics <- { state.Metrics with Writes = state.Metrics.Writes + 1L }
+                            state.DsaMetrics <- { state.DsaMetrics with Writes = state.DsaMetrics.Writes + 1L }
                             events.Add(CellWritten (existingId, oldVal, numVal))
                             state.Kont <- KForRangeLoop (varName, currentVal + stepVal, endVal, stepVal, body, forSpan) :: state.Kont
                             state.Control <- CBlock body
@@ -515,13 +525,13 @@ module Machine =
                                 LocalVar (topFrame.Id, varName), StackFrame topFrame.Id
                         let cell = state.Memory.Allocate(numVal, false, origin, lifetime)
                         topFrame.Locals[varName] <- cell.Id
-                        state.Metrics <- { state.Metrics with Allocations = state.Metrics.Allocations + 1L }
+                        state.DsaMetrics <- { state.DsaMetrics with Allocations = state.DsaMetrics.Allocations + 1L }
                         events.Add(CellAllocated (cell.Id, origin, numVal))
                         state.Kont <- KForRangeLoop (varName, currentVal + stepVal, endVal, stepVal, body, forSpan) :: state.Kont
                         state.Control <- CBlock body
                 else
                     state.StepCount <- state.StepCount + 1
-                    state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                    state.InterpreterMetrics <- { state.InterpreterMetrics with TotalSteps = state.InterpreterMetrics.TotalSteps + 1L }
                     events.Add(StepCompleted (state.StepCount, forSpan))
                     state.Control <- CBlock []
                     state.CurrentSpan <- nextStmtSpan state.Control state.Kont forSpan
@@ -548,13 +558,17 @@ module Machine =
                         match state.Memory.Read(vec.Elements[index], forSpan) with
                         | Error diag -> fault <- Some diag
                         | Ok elemVal ->
+                            state.DsaMetrics <-
+                                { state.DsaMetrics with
+                                    VectorIndexOps = state.DsaMetrics.VectorIndexOps + 1L
+                                    TotalOperations = state.DsaMetrics.TotalOperations + 1L }
                             let topFrame = List.head state.CallStack
                             match topFrame.Locals.TryGetValue(varName) with
                             | true, existingId ->
                                 match state.Memory.Write(existingId, elemVal, forSpan) with
                                 | Error diag -> fault <- Some diag
                                 | Ok oldVal ->
-                                    state.Metrics <- { state.Metrics with Writes = state.Metrics.Writes + 1L }
+                                    state.DsaMetrics <- { state.DsaMetrics with Writes = state.DsaMetrics.Writes + 1L }
                                     events.Add(CellWritten (existingId, oldVal, elemVal))
                                     state.Kont <- KForEachLoop (varName, vid, index + 1, body, forSpan) :: state.Kont
                                     state.Control <- CBlock body
@@ -566,13 +580,13 @@ module Machine =
                                         LocalVar (topFrame.Id, varName), StackFrame topFrame.Id
                                 let cell = state.Memory.Allocate(elemVal, false, origin, lifetime)
                                 topFrame.Locals[varName] <- cell.Id
-                                state.Metrics <- { state.Metrics with Allocations = state.Metrics.Allocations + 1L }
+                                state.DsaMetrics <- { state.DsaMetrics with Allocations = state.DsaMetrics.Allocations + 1L }
                                 events.Add(CellAllocated (cell.Id, origin, elemVal))
                                 state.Kont <- KForEachLoop (varName, vid, index + 1, body, forSpan) :: state.Kont
                                 state.Control <- CBlock body
                     else
                         state.StepCount <- state.StepCount + 1
-                        state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                        state.InterpreterMetrics <- { state.InterpreterMetrics with TotalSteps = state.InterpreterMetrics.TotalSteps + 1L }
                         events.Add(StepCompleted (state.StepCount, forSpan))
                         state.Control <- CBlock []
                         state.CurrentSpan <- nextStmtSpan state.Control state.Kont forSpan
@@ -608,7 +622,7 @@ module Machine =
                 else
                     state.Kont <- remainingKont
                     state.StepCount <- state.StepCount + 1
-                    state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                    state.InterpreterMetrics <- { state.InterpreterMetrics with TotalSteps = state.InterpreterMetrics.TotalSteps + 1L }
                     events.Add(StepCompleted (state.StepCount, breakSpan))
                     state.Control <- CBlock []
                     state.CurrentSpan <- nextStmtSpan state.Control state.Kont breakSpan
@@ -649,7 +663,7 @@ module Machine =
                 | Some (Choice1Of3 (condExpr, body, whileSpan)) ->
                     state.Kont <- KWhileCond (condExpr, body, whileSpan) :: remainingKont
                     state.StepCount <- state.StepCount + 1
-                    state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                    state.InterpreterMetrics <- { state.InterpreterMetrics with TotalSteps = state.InterpreterMetrics.TotalSteps + 1L }
                     events.Add(StepCompleted (state.StepCount, contSpan))
                     state.Control <- CExpr condExpr
                     state.CurrentSpan <- whileSpan
@@ -657,7 +671,7 @@ module Machine =
                 | Some (Choice2Of3 (varName, nextVal, endVal, stepVal, body, forSpan)) ->
                     state.Kont <- KForRangeLoop (varName, nextVal, endVal, stepVal, body, forSpan) :: remainingKont
                     state.StepCount <- state.StepCount + 1
-                    state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                    state.InterpreterMetrics <- { state.InterpreterMetrics with TotalSteps = state.InterpreterMetrics.TotalSteps + 1L }
                     events.Add(StepCompleted (state.StepCount, contSpan))
                     state.Control <- CBlock []
                     state.CurrentSpan <- forSpan
@@ -665,7 +679,7 @@ module Machine =
                 | Some (Choice3Of3 (varName, vid, nextIdx, body, forSpan)) ->
                     state.Kont <- KForEachLoop (varName, vid, nextIdx, body, forSpan) :: remainingKont
                     state.StepCount <- state.StepCount + 1
-                    state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                    state.InterpreterMetrics <- { state.InterpreterMetrics with TotalSteps = state.InterpreterMetrics.TotalSteps + 1L }
                     events.Add(StepCompleted (state.StepCount, contSpan))
                     state.Control <- CBlock []
                     state.CurrentSpan <- forSpan
@@ -737,10 +751,10 @@ module Machine =
                         | Allocated (cid, origin, v) -> events.Add(CellAllocated (cid, origin, v))
                         | Written (cid, oldV, newV) -> events.Add(CellWritten (cid, oldV, newV))
                         | Invalidated cid -> events.Add(CellInvalidated cid)
-                    state.Metrics <-
-                        { state.Metrics with
-                            Allocations = state.Metrics.Allocations + 1L + int64 fieldPairs.Length
-                            Operations = state.Metrics.Operations + 1L }
+                    state.DsaMetrics <-
+                        { state.DsaMetrics with
+                            Allocations = state.DsaMetrics.Allocations + 1L + int64 fieldPairs.Length
+                            TotalOperations = state.DsaMetrics.TotalOperations + 1L }
                     state.AllocsSinceGc <- state.AllocsSinceGc + 1
                     state.Control <- CVal (VStructPtr instance.Id)
 
@@ -757,11 +771,8 @@ module Machine =
                     |> Option.iter (fun line ->
                         state.Output.Add(line)
                         events.Add(OutputWritten (line, callSpan)))
-                    state.Metrics <-
-                        { state.Metrics with
-                            Allocations = state.Metrics.Allocations + outcome.Allocations
-                            Operations = state.Metrics.Operations + outcome.Operations }
-                    state.AllocsSinceGc <- state.AllocsSinceGc + int outcome.Allocations
+                    state.DsaMetrics <- DsaMetrics.applyDelta state.DsaMetrics outcome.MetricsDelta
+                    state.AllocsSinceGc <- state.AllocsSinceGc + int outcome.MetricsDelta.Allocations
                     state.Control <- CVal outcome.Value
                 | Some (Error diag) ->
                     fault <- Some diag
@@ -807,7 +818,7 @@ module Machine =
                                             let cell = state.Memory.Allocate(argVal, false, origin, StackFrame frameId)
                                             locals[paramName] <- cell.Id
                                             events.Add(CellAllocated (cell.Id, origin, argVal))
-                                            state.Metrics <- { state.Metrics with Allocations = state.Metrics.Allocations + 1L })
+                                            state.DsaMetrics <- { state.DsaMetrics with Allocations = state.DsaMetrics.Allocations + 1L })
                                         fnDef.Parameters
                                         argVals
                                     let newFrame =
@@ -819,7 +830,11 @@ module Machine =
                                     state.Kont <- KReturnFrame (calleeName, frameId, callSpan) :: state.Kont
                                     state.Control <- CBlock fnDef.Body
                                     state.StepCount <- state.StepCount + 1
-                                    state.Metrics <- { state.Metrics with Calls = state.Metrics.Calls + 1L; Steps = state.Metrics.Steps + 1L }
+                                    state.DsaMetrics <-
+                                        { state.DsaMetrics with
+                                            Calls = state.DsaMetrics.Calls + 1L
+                                            TotalOperations = state.DsaMetrics.TotalOperations + 1L }
+                                    state.InterpreterMetrics <- { state.InterpreterMetrics with TotalSteps = state.InterpreterMetrics.TotalSteps + 1L }
                                     state.CurrentSpan <- nextStmtSpan state.Control state.Kont fnDef.Span
                                     events.Add(CallEntered (calleeName, frameId, callSpan))
                                     events.Add(StepCompleted (state.StepCount, callSpan))
@@ -837,6 +852,7 @@ module Machine =
                                 (Some "Verifique se há um laço infinito ou aumente o limite de passos.")
                         )
                 | _ ->
+                    state.InterpreterMetrics <- { state.InterpreterMetrics with CekTransitions = state.InterpreterMetrics.CekTransitions + 1L }
                     match state.Control with
                     | CHalted ->
                         state.Status <- Completed
@@ -925,7 +941,7 @@ module Machine =
                             state.Control <- CBlock elseBody
                         | SIf ([], None, ifSpan) ->
                             state.StepCount <- state.StepCount + 1
-                            state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                            state.InterpreterMetrics <- { state.InterpreterMetrics with TotalSteps = state.InterpreterMetrics.TotalSteps + 1L }
                             events.Add(StepCompleted (state.StepCount, ifSpan))
                             state.Control <- CBlock []
                             state.CurrentSpan <- nextStmtSpan state.Control state.Kont ifSpan
@@ -946,7 +962,7 @@ module Machine =
                                   Body = body
                                   Span = fnSpan }
                             state.StepCount <- state.StepCount + 1
-                            state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                            state.InterpreterMetrics <- { state.InterpreterMetrics with TotalSteps = state.InterpreterMetrics.TotalSteps + 1L }
                             events.Add(StepCompleted (state.StepCount, fnSpan))
                             state.Control <- CBlock []
                             state.CurrentSpan <- nextStmtSpan state.Control state.Kont fnSpan
@@ -957,7 +973,7 @@ module Machine =
                                   Fields = fields
                                   Span = structSpan }
                             state.StepCount <- state.StepCount + 1
-                            state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                            state.InterpreterMetrics <- { state.InterpreterMetrics with TotalSteps = state.InterpreterMetrics.TotalSteps + 1L }
                             events.Add(StepCompleted (state.StepCount, structSpan))
                             state.Control <- CBlock []
                             state.CurrentSpan <- nextStmtSpan state.Control state.Kont structSpan
@@ -1019,10 +1035,10 @@ module Machine =
                             state.Control <- CExpr vecExpr
                         | EVectorLiteral ([], _) ->
                             let vec, _ = state.Memory.AllocateVector([])
-                            state.Metrics <-
-                                { state.Metrics with
-                                    Allocations = state.Metrics.Allocations + 1L
-                                    Operations = state.Metrics.Operations + 1L }
+                            state.DsaMetrics <-
+                                { state.DsaMetrics with
+                                    Allocations = state.DsaMetrics.Allocations + 1L
+                                    TotalOperations = state.DsaMetrics.TotalOperations + 1L }
                             state.AllocsSinceGc <- state.AllocsSinceGc + 1
                             state.Control <- CVal (VVectorRef vec.Id)
                         | EVectorLiteral (first :: rest, sp) ->
@@ -1064,11 +1080,15 @@ module Machine =
                             state.Control <- CHalted
                         | KUnary (UnaryOp.Deref, sp) :: rest ->
                             state.Kont <- rest
-                            state.Metrics <- { state.Metrics with Operations = state.Metrics.Operations + 1L }
                             match value with
                             | VCellPtr cid ->
                                 match state.Memory.Read(cid, sp) with
-                                | Ok v -> state.Control <- CVal v
+                                | Ok v ->
+                                    state.DsaMetrics <-
+                                        { state.DsaMetrics with
+                                            PointerDereferences = state.DsaMetrics.PointerDereferences + 1L
+                                            TotalOperations = state.DsaMetrics.TotalOperations + 1L }
+                                    state.Control <- CVal v
                                 | Error diag -> fault <- Some diag
                             | VNull ->
                                 fault <-
@@ -1090,15 +1110,19 @@ module Machine =
                                     )
                         | KUnary (op, sp) :: rest ->
                             state.Kont <- rest
-                            state.Metrics <- { state.Metrics with Operations = state.Metrics.Operations + 1L }
                             match evalUnaryOp op value sp with
-                            | Ok res -> state.Control <- CVal res
+                            | Ok res ->
+                                state.DsaMetrics <- { state.DsaMetrics with TotalOperations = state.DsaMetrics.TotalOperations + 1L }
+                                state.Control <- CVal res
                             | Error diag -> fault <- Some diag
                         | KDerefAddr sp :: rest ->
                             state.Kont <- rest
-                            state.Metrics <- { state.Metrics with Operations = state.Metrics.Operations + 1L }
                             match value with
                             | VCellPtr cid ->
+                                state.DsaMetrics <-
+                                    { state.DsaMetrics with
+                                        PointerDereferences = state.DsaMetrics.PointerDereferences + 1L
+                                        TotalOperations = state.DsaMetrics.TotalOperations + 1L }
                                 state.Control <- CVal (VCellPtr cid)
                             | VNull ->
                                 fault <-
@@ -1120,14 +1144,18 @@ module Machine =
                                     )
                         | KFieldAccess (fieldName, sp) :: rest ->
                             state.Kont <- rest
-                            state.Metrics <- { state.Metrics with Operations = state.Metrics.Operations + 1L }
                             match value with
                             | VStructPtr sid ->
                                 match state.Memory.GetStructFieldCell(sid, fieldName, sp) with
                                 | Error diag -> fault <- Some diag
                                 | Ok cid ->
                                     match state.Memory.Read(cid, sp) with
-                                    | Ok v -> state.Control <- CVal v
+                                    | Ok v ->
+                                        state.DsaMetrics <-
+                                            { state.DsaMetrics with
+                                                PointerDereferences = state.DsaMetrics.PointerDereferences + 1L
+                                                TotalOperations = state.DsaMetrics.TotalOperations + 1L }
+                                        state.Control <- CVal v
                                     | Error diag -> fault <- Some diag
                             | VNull ->
                                 fault <-
@@ -1158,12 +1186,16 @@ module Machine =
                                     )
                         | KFieldAddr (fieldName, sp) :: rest ->
                             state.Kont <- rest
-                            state.Metrics <- { state.Metrics with Operations = state.Metrics.Operations + 1L }
                             match value with
                             | VStructPtr sid ->
                                 match state.Memory.GetStructFieldCell(sid, fieldName, sp) with
                                 | Error diag -> fault <- Some diag
-                                | Ok cid -> state.Control <- CVal (VCellPtr cid)
+                                | Ok cid ->
+                                    state.DsaMetrics <-
+                                        { state.DsaMetrics with
+                                            PointerDereferences = state.DsaMetrics.PointerDereferences + 1L
+                                            TotalOperations = state.DsaMetrics.TotalOperations + 1L }
+                                    state.Control <- CVal (VCellPtr cid)
                             | VNull ->
                                 fault <-
                                     Some (
@@ -1216,7 +1248,8 @@ module Machine =
                             match state.Memory.Write(cid, value, sp) with
                             | Error diag -> fault <- Some diag
                             | Ok oldVal ->
-                                state.Metrics <- { state.Metrics with Writes = state.Metrics.Writes + 1L; Steps = state.Metrics.Steps + 1L }
+                                state.DsaMetrics <- { state.DsaMetrics with Writes = state.DsaMetrics.Writes + 1L }
+                                state.InterpreterMetrics <- { state.InterpreterMetrics with TotalSteps = state.InterpreterMetrics.TotalSteps + 1L }
                                 events.Add(CellWritten (cid, oldVal, value))
                                 state.StepCount <- state.StepCount + 1
                                 events.Add(StepCompleted (state.StepCount, sp))
@@ -1242,10 +1275,10 @@ module Machine =
                                     | Allocated (cid, origin, v) -> events.Add(CellAllocated (cid, origin, v))
                                     | Written (cid, oldV, newV) -> events.Add(CellWritten (cid, oldV, newV))
                                     | Invalidated cid -> events.Add(CellInvalidated cid)
-                                state.Metrics <-
-                                    { state.Metrics with
-                                        Allocations = state.Metrics.Allocations + 1L + int64 elems.Length
-                                        Operations = state.Metrics.Operations + 1L }
+                                state.DsaMetrics <-
+                                    { state.DsaMetrics with
+                                        Allocations = state.DsaMetrics.Allocations + 1L + int64 elems.Length
+                                        TotalOperations = state.DsaMetrics.TotalOperations + 1L }
                                 state.AllocsSinceGc <- state.AllocsSinceGc + 1
                                 state.Control <- CVal (VVectorRef vec.Id)
                         | KIndexTarget (idxExpr, isAddr, sp) :: rest ->
@@ -1268,15 +1301,23 @@ module Machine =
                             match requireExactInt32 value "índice de vetor" sp with
                             | Error diag -> fault <- Some diag
                             | Ok idx ->
-                                state.Metrics <- { state.Metrics with Operations = state.Metrics.Operations + 1L }
                                 match state.Memory.GetVectorElementCell(vid, idx, sp) with
                                 | Error diag -> fault <- Some diag
                                 | Ok cid ->
                                     if isAddr then
+                                        state.DsaMetrics <-
+                                            { state.DsaMetrics with
+                                                VectorIndexOps = state.DsaMetrics.VectorIndexOps + 1L
+                                                TotalOperations = state.DsaMetrics.TotalOperations + 1L }
                                         state.Control <- CVal (VCellPtr cid)
                                     else
                                         match state.Memory.Read(cid, sp) with
-                                        | Ok elemVal -> state.Control <- CVal elemVal
+                                        | Ok elemVal ->
+                                            state.DsaMetrics <-
+                                                { state.DsaMetrics with
+                                                    VectorIndexOps = state.DsaMetrics.VectorIndexOps + 1L
+                                                    TotalOperations = state.DsaMetrics.TotalOperations + 1L }
+                                            state.Control <- CVal elemVal
                                         | Error diag -> fault <- Some diag
                         | KForEachInit (varName, body, forSpan) :: rest ->
                             state.Kont <- rest
@@ -1350,22 +1391,31 @@ module Machine =
                         | KBinOpEval (BinOp.In, leftVal, sp) :: rest ->
                             state.Kont <- rest
                             match evalInOp state.Memory leftVal value sp with
-                            | Ok (res, cmpCount) ->
-                                state.Metrics <-
-                                    { state.Metrics with
-                                        Comparisons = state.Metrics.Comparisons + cmpCount
-                                        Operations = state.Metrics.Operations + max 1L cmpCount }
+                            | Ok (res, probes) ->
+                                let vectorCmps =
+                                    match value with
+                                    | VVectorRef _ -> probes
+                                    | _ -> 0L
+                                state.DsaMetrics <-
+                                    { state.DsaMetrics with
+                                        MembershipScans = state.DsaMetrics.MembershipScans + 1L
+                                        MembershipProbes = state.DsaMetrics.MembershipProbes + probes
+                                        Comparisons = state.DsaMetrics.Comparisons + vectorCmps
+                                        TotalOperations = state.DsaMetrics.TotalOperations + max 1L probes }
                                 state.Control <- CVal res
                             | Error diag -> fault <- Some diag
                         | KBinOpEval (op, leftVal, sp) :: rest ->
                             state.Kont <- rest
-                            state.Metrics <-
-                                if isComparisonOp op then
-                                    { state.Metrics with Comparisons = state.Metrics.Comparisons + 1L; Operations = state.Metrics.Operations + 1L }
-                                else
-                                    { state.Metrics with Operations = state.Metrics.Operations + 1L }
                             match evalBinaryOp op leftVal value sp with
-                            | Ok res -> state.Control <- CVal res
+                            | Ok res ->
+                                state.DsaMetrics <-
+                                    if isComparisonOp op then
+                                        { state.DsaMetrics with
+                                            Comparisons = state.DsaMetrics.Comparisons + 1L
+                                            TotalOperations = state.DsaMetrics.TotalOperations + 1L }
+                                    else
+                                        { state.DsaMetrics with TotalOperations = state.DsaMetrics.TotalOperations + 1L }
+                                state.Control <- CVal res
                             | Error diag -> fault <- Some diag
                         | KIfCond (body, restBranches, elseBranch, sp) :: rest ->
                             state.Kont <- rest
@@ -1383,7 +1433,7 @@ module Machine =
                                         state.Control <- CBlock elseBody
                                     | None ->
                                         state.StepCount <- state.StepCount + 1
-                                        state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                                        state.InterpreterMetrics <- { state.InterpreterMetrics with TotalSteps = state.InterpreterMetrics.TotalSteps + 1L }
                                         events.Add(StepCompleted (state.StepCount, sp))
                                         state.Control <- CBlock []
                                         state.CurrentSpan <- nextStmtSpan state.Control state.Kont sp
@@ -1405,7 +1455,7 @@ module Machine =
                                 state.Control <- CBlock body
                             | VBool false ->
                                 state.StepCount <- state.StepCount + 1
-                                state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                                state.InterpreterMetrics <- { state.InterpreterMetrics with TotalSteps = state.InterpreterMetrics.TotalSteps + 1L }
                                 events.Add(StepCompleted (state.StepCount, whileSpan))
                                 state.Control <- CBlock []
                                 state.CurrentSpan <- nextStmtSpan state.Control state.Kont whileSpan
@@ -1497,7 +1547,7 @@ module Machine =
                                     popReturnFrame VNull retSpan
                             | VBool false ->
                                 state.StepCount <- state.StepCount + 1
-                                state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                                state.InterpreterMetrics <- { state.InterpreterMetrics with TotalSteps = state.InterpreterMetrics.TotalSteps + 1L }
                                 events.Add(StepCompleted (state.StepCount, retSpan))
                                 state.Control <- CBlock []
                                 state.CurrentSpan <- nextStmtSpan state.Control state.Kont retSpan
@@ -1518,7 +1568,7 @@ module Machine =
                                 unwindBreak breakSpan
                             | VBool false ->
                                 state.StepCount <- state.StepCount + 1
-                                state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                                state.InterpreterMetrics <- { state.InterpreterMetrics with TotalSteps = state.InterpreterMetrics.TotalSteps + 1L }
                                 events.Add(StepCompleted (state.StepCount, breakSpan))
                                 state.Control <- CBlock []
                                 state.CurrentSpan <- nextStmtSpan state.Control state.Kont breakSpan
@@ -1539,7 +1589,7 @@ module Machine =
                                 unwindContinue contSpan
                             | VBool false ->
                                 state.StepCount <- state.StepCount + 1
-                                state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                                state.InterpreterMetrics <- { state.InterpreterMetrics with TotalSteps = state.InterpreterMetrics.TotalSteps + 1L }
                                 events.Add(StepCompleted (state.StepCount, contSpan))
                                 state.Control <- CBlock []
                                 state.CurrentSpan <- nextStmtSpan state.Control state.Kont contSpan
@@ -1574,7 +1624,8 @@ module Machine =
                                         LocalVar (topFrame.Id, name), StackFrame topFrame.Id
                                 let cell = state.Memory.Allocate(value, true, origin, lifetime)
                                 topFrame.Locals[name] <- cell.Id
-                                state.Metrics <- { state.Metrics with Allocations = state.Metrics.Allocations + 1L; Steps = state.Metrics.Steps + 1L }
+                                state.DsaMetrics <- { state.DsaMetrics with Allocations = state.DsaMetrics.Allocations + 1L }
+                                state.InterpreterMetrics <- { state.InterpreterMetrics with TotalSteps = state.InterpreterMetrics.TotalSteps + 1L }
                                 events.Add(CellAllocated (cell.Id, origin, value))
                                 state.StepCount <- state.StepCount + 1
                                 events.Add(StepCompleted (state.StepCount, sp))
@@ -1592,7 +1643,11 @@ module Machine =
                                     match state.Memory.Write(cid, computed, sp) with
                                     | Error diag -> fault <- Some diag
                                     | Ok oldVal ->
-                                        state.Metrics <- { state.Metrics with Operations = state.Metrics.Operations + 1L; Writes = state.Metrics.Writes + 1L; Steps = state.Metrics.Steps + 1L }
+                                        state.DsaMetrics <-
+                                            { state.DsaMetrics with
+                                                TotalOperations = state.DsaMetrics.TotalOperations + 1L
+                                                Writes = state.DsaMetrics.Writes + 1L }
+                                        state.InterpreterMetrics <- { state.InterpreterMetrics with TotalSteps = state.InterpreterMetrics.TotalSteps + 1L }
                                         events.Add(CellWritten (cid, oldVal, computed))
                                         state.StepCount <- state.StepCount + 1
                                         events.Add(StepCompleted (state.StepCount, sp))
@@ -1607,7 +1662,8 @@ module Machine =
                                 match state.Memory.Write(existingId, value, sp) with
                                 | Error diag -> fault <- Some diag
                                 | Ok oldVal ->
-                                    state.Metrics <- { state.Metrics with Writes = state.Metrics.Writes + 1L; Steps = state.Metrics.Steps + 1L }
+                                    state.DsaMetrics <- { state.DsaMetrics with Writes = state.DsaMetrics.Writes + 1L }
+                                    state.InterpreterMetrics <- { state.InterpreterMetrics with TotalSteps = state.InterpreterMetrics.TotalSteps + 1L }
                                     events.Add(CellWritten (existingId, oldVal, value))
                                     state.StepCount <- state.StepCount + 1
                                     events.Add(StepCompleted (state.StepCount, sp))
@@ -1622,7 +1678,8 @@ module Machine =
                                         LocalVar (topFrame.Id, name), StackFrame topFrame.Id
                                 let cell = state.Memory.Allocate(value, false, origin, lifetime)
                                 topFrame.Locals[name] <- cell.Id
-                                state.Metrics <- { state.Metrics with Allocations = state.Metrics.Allocations + 1L; Steps = state.Metrics.Steps + 1L }
+                                state.DsaMetrics <- { state.DsaMetrics with Allocations = state.DsaMetrics.Allocations + 1L }
+                                state.InterpreterMetrics <- { state.InterpreterMetrics with TotalSteps = state.InterpreterMetrics.TotalSteps + 1L }
                                 events.Add(CellAllocated (cell.Id, origin, value))
                                 state.StepCount <- state.StepCount + 1
                                 events.Add(StepCompleted (state.StepCount, sp))
@@ -1631,7 +1688,7 @@ module Machine =
                                 boundaryReached <- true
                         | KDropExpr sp :: rest ->
                             state.Kont <- rest
-                            state.Metrics <- { state.Metrics with Steps = state.Metrics.Steps + 1L }
+                            state.InterpreterMetrics <- { state.InterpreterMetrics with TotalSteps = state.InterpreterMetrics.TotalSteps + 1L }
                             state.StepCount <- state.StepCount + 1
                             events.Add(StepCompleted (state.StepCount, sp))
                             state.Control <- CBlock []
