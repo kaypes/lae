@@ -203,8 +203,9 @@ let machineTests =
 
             let capturedOutput = ResizeArray<string>()
             let opts: ExecutionOptions =
-                { OutputSink = Some (fun line -> capturedOutput.Add(line))
-                  Limits = { MaxSteps = Some 5_000; MaxCallDepth = Some 32 } }
+                { ExecutionOptions.defaults with
+                    OutputSink = Some (fun line -> capturedOutput.Add(line))
+                    Limits = { ExecutionLimits.defaultLimits with MaxSteps = Some 5_000; MaxCallDepth = Some 32 } }
 
             let s =
                 match LaeEngine.createSessionWithOptions src opts with

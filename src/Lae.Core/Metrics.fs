@@ -116,14 +116,17 @@ module Metrics =
 
     type ExecutionLimits =
         { MaxSteps: int option
-          MaxCallDepth: int option }
+          MaxCallDepth: int option
+          MaxMemoryCells: int option }
 
     [<RequireQualifiedAccess>]
     module ExecutionLimits =
         let defaultLimits: ExecutionLimits =
             { MaxSteps = Some 100_000
-              MaxCallDepth = Some 256 }
+              MaxCallDepth = Some 256
+              MaxMemoryCells = Some 100_000 }
 
         let unlimited: ExecutionLimits =
             { MaxSteps = None
-              MaxCallDepth = None }
+              MaxCallDepth = None
+              MaxMemoryCells = None }

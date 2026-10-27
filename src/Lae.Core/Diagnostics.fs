@@ -83,6 +83,8 @@ module Diagnostics =
         let [<Literal>] UndefinedField = "LAE3013"
         let [<Literal>] AssertionFailed = "LAE3014"
         let [<Literal>] InvalidConversion = "LAE3015"
+        let [<Literal>] MemoryLimitExceeded = "LAE3016"
+        let [<Literal>] TraceLimitExceeded = "LAE3017"
         let [<Literal>] UnsupportedOperation = "LAE3099"
 
     [<RequireQualifiedAccess>]

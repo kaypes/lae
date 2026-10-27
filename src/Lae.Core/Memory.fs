@@ -318,6 +318,7 @@ module Memory =
         let mutable nextId = 1
         let mutable nextStructId = 1
         let mutable nextVectorId = 1
+        let mutable aliveCellCount = 0
 
         let invalidCellDiagnostic (isWrite: bool) (cell: Cell) (span: SourceSpan) : Diagnostic =
             let opLabel = if isWrite then "escrita" else "leitura"
@@ -348,6 +349,8 @@ module Memory =
                         span
                         (Some "Verifique se a variável ou elemento referenciado ainda existe.")
 
+        member _.LiveCellCount: int = aliveCellCount
+
         member _.Allocate(value: Value, isConst: bool, origin: CellOrigin, lifetime: CellLifetime) : Cell =
             let id = CellId nextId
             nextId <- nextId + 1
@@ -359,6 +362,7 @@ module Memory =
                   Origin = origin
                   Lifetime = lifetime }
             cells[id] <- cell
+            aliveCellCount <- aliveCellCount + 1
             cell
 
         member _.TryGet(id: CellId) : Cell option =
@@ -408,6 +412,7 @@ module Memory =
             match cells.TryGetValue(id) with
             | true, cell when cell.Alive ->
                 cell.Alive <- false
+                aliveCellCount <- aliveCellCount - 1
                 true
             | _ -> false
 
@@ -416,6 +421,7 @@ module Memory =
             for cell in cells.Values do
                 if cell.Alive && cell.Lifetime = StackFrame frameId then
                     cell.Alive <- false
+                    aliveCellCount <- aliveCellCount - 1
                     invalidated.Add(cell.Id)
             List.ofSeq invalidated
 
@@ -699,6 +705,10 @@ module Memory =
                 if not (reachableCells.Contains(cid)) then
                     deadCells.Add(cid)
             for cid in deadCells do
+                match cells.TryGetValue(cid) with
+                | true, cell when cell.Alive ->
+                    aliveCellCount <- aliveCellCount - 1
+                | _ -> ()
                 cells.Remove(cid) |> ignore
 
             deadStructs.Count + deadVectors.Count + deadCells.Count

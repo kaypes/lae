@@ -29,6 +29,7 @@
     <Compile Include="VectorBuiltinTests.fs" />
     <Compile Include="MemorySnapshotTests.fs" />
     <Compile Include="MetricsTests.fs" />
+    <Compile Include="TraceJsonTests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
 </Project>

@@ -840,9 +840,26 @@ module Machine =
                                     events.Add(StepCompleted (state.StepCount, callSpan))
                                     boundaryReached <- true
 
+            let checkMemoryLimit () =
+                match state.Limits.MaxMemoryCells with
+                | Some maxCells when state.Memory.LiveCellCount > maxCells ->
+                    collectGarbage state |> ignore
+                    if state.Memory.LiveCellCount > maxCells then
+                        fault <-
+                            Some (
+                                Diagnostic.runtime
+                                    DiagnosticCodes.MemoryLimitExceeded
+                                    (sprintf "Limite máximo de %d células vivas de memória excedido (%d células vivas após coleta de lixo)." maxCells state.Memory.LiveCellCount)
+                                    state.CurrentSpan
+                                    (Some "Verifique se há alocação ilimitada de estruturas/vetores ou aumente o limite de células de memória.")
+                            )
+                | _ -> ()
+
             while not boundaryReached && fault.IsNone do
-                match state.Limits.MaxSteps with
-                | Some maxSteps when state.StepCount >= maxSteps ->
+                checkMemoryLimit ()
+                match fault, state.Limits.MaxSteps with
+                | Some _, _ -> ()
+                | None, Some maxSteps when state.StepCount >= maxSteps ->
                     fault <-
                         Some (
                             Diagnostic.runtime
@@ -851,7 +868,7 @@ module Machine =
                                 state.CurrentSpan
                                 (Some "Verifique se há um laço infinito ou aumente o limite de passos.")
                         )
-                | _ ->
+                | None, _ ->
                     state.InterpreterMetrics <- { state.InterpreterMetrics with CekTransitions = state.InterpreterMetrics.CekTransitions + 1L }
                     match state.Control with
                     | CHalted ->
@@ -1699,6 +1716,9 @@ module Machine =
                             state.Control <- CBlock stmts
                         | KReturnFrame (_, _, callSpan) :: _ ->
                             popReturnFrame value callSpan
+
+            if fault.IsNone then
+                checkMemoryLimit ()
 
             match fault with
             | Some diag ->

@@ -12,19 +12,55 @@ module Api =
 
     /// Stateful stepping session over a parsed lae program with immutable snapshot history.
     /// Zero direct console I/O; safe to embed in CLI, web APIs, desktop apps, and Blazor.
-    type ExecutionSession internal (state: MachineState) =
+    type ExecutionSession internal (state: MachineState, traceOptions: TraceOptions) =
         let captureSnapshot () =
             state.InterpreterMetrics <-
                 { state.InterpreterMetrics with
                     SnapshotsCaptured = state.InterpreterMetrics.SnapshotsCaptured + 1L }
             SnapshotBuilder.capture state
 
-        let history = SnapshotHistory(captureSnapshot ())
+        let initialSnapshot =
+            if traceOptions.Enabled then
+                captureSnapshot ()
+            else
+                SnapshotBuilder.capture state
+
+        let history = SnapshotHistory(initialSnapshot, traceOptions)
         let eventLog = ResizeArray<ExecutionEvent>()
 
+        let recordEvent (evt: ExecutionEvent) =
+            if traceOptions.RecordEvents then
+                eventLog.Add(evt)
+
         let recordEvents (evts: ExecutionEvent list) =
-            for e in evts do
-                eventLog.Add(e)
+            if traceOptions.RecordEvents then
+                for e in evts do
+                    eventLog.Add(e)
+
+        let tryRecordSnapshot () : Result<unit, Diagnostic> =
+            if not traceOptions.Enabled then
+                Ok ()
+            else
+                let beforeDropped = history.DroppedCount
+                let ok = history.TryRecord(captureSnapshot)
+                if not ok then
+                    let maxSnaps = traceOptions.MaxTraceSnapshots |> Option.defaultValue history.Count
+                    let diag =
+                        Diagnostic.runtime
+                            DiagnosticCodes.TraceLimitExceeded
+                            (sprintf "Limite máximo de %d snapshots de rastreamento atingido." maxSnaps)
+                            state.CurrentSpan
+                            (Some "Aumente 'MaxTraceSnapshots', use 'TruncateAndContinue' ou desabilite o rastreamento ('TraceOptions.disabled').")
+                    state.Status <- Faulted diag
+                    let faultEvt = ExecutionEvent.Faulted diag
+                    recordEvent faultEvt
+                    Error diag
+                else
+                    if history.DroppedCount > beforeDropped then
+                        state.InterpreterMetrics <-
+                            { state.InterpreterMetrics with
+                                SnapshotsDropped = state.InterpreterMetrics.SnapshotsDropped + 1L }
+                    Ok ()
 
         let isTerminal () =
             match state.Status with
@@ -44,18 +80,42 @@ module Api =
                 if not isSkipped && state.Breakpoints.Contains(line) then
                     state.Status <- Paused
                     let evt = ExecutionEvent.BreakpointHit (line, state.CurrentSpan)
-                    eventLog.Add(evt)
+                    recordEvent evt
                     Some (HitBreakpoint (line, [ evt ]))
                 else
                     None
 
-        member _.CurrentSnapshot: ExecutionSnapshot = history.Current
+        member _.CurrentSnapshot: ExecutionSnapshot =
+            if traceOptions.Enabled then
+                history.Current
+            else
+                SnapshotBuilder.capture state
+
         member _.History: IReadOnlyList<ExecutionSnapshot> = history.All
         member _.Events: IReadOnlyList<ExecutionEvent> = eventLog.AsReadOnly() :> IReadOnlyList<ExecutionEvent>
         member _.Status: ExecutionStatus = state.Status
+        member _.TraceStatus: TraceStatus = history.Status
         member _.DsaMetrics: DsaMetrics = state.DsaMetrics
         member _.InterpreterMetrics: InterpreterMetrics = state.InterpreterMetrics
         member _.Metrics: MetricsReport = Machine.metricsReport state
+
+        member this.ExportSnapshotJson() : string =
+            this.ExportSnapshotJson(false)
+
+        member this.ExportSnapshotJson(indented: bool) : string =
+            TraceJson.serializeSnapshot indented this.CurrentSnapshot
+
+        member this.ExportTraceJson() : string =
+            this.ExportTraceJson(false)
+
+        member _.ExportTraceJson(indented: bool) : string =
+            TraceJson.serializeTrace
+                indented
+                history.Status
+                state.Status
+                (Machine.metricsReport state)
+                (state.Output.AsReadOnly() :> IReadOnlyList<string>)
+                history.All
 
         member _.AddBreakpoint(line: int) : unit =
             state.Breakpoints.Add(line) |> ignore
@@ -78,19 +138,33 @@ module Api =
             match outcome with
             | Stepped (_, evts) ->
                 recordEvents evts
-                history.Append(captureSnapshot ())
+                match tryRecordSnapshot () with
+                | Ok () -> outcome
+                | Error diag -> Failed (diag, [ ExecutionEvent.Faulted diag ])
             | Finished (_, evts) ->
                 recordEvents evts
                 if history.Current.Status <> Completed then
-                    history.Append(captureSnapshot ())
+                    match tryRecordSnapshot () with
+                    | Ok () -> outcome
+                    | Error diag -> Failed (diag, [ ExecutionEvent.Faulted diag ])
+                else
+                    outcome
             | Failed (_, evts) ->
                 recordEvents evts
-                history.Append(captureSnapshot ())
+                if traceOptions.Enabled then
+                    let beforeDropped = history.DroppedCount
+                    let _ = history.TryRecord(captureSnapshot)
+                    if history.DroppedCount > beforeDropped then
+                        state.InterpreterMetrics <-
+                            { state.InterpreterMetrics with
+                                SnapshotsDropped = state.InterpreterMetrics.SnapshotsDropped + 1L }
+                outcome
             | HitBreakpoint (_, evts)
             | StoppedPaused (_, evts) ->
                 recordEvents evts
-                history.Append(captureSnapshot ())
-            outcome
+                match tryRecordSnapshot () with
+                | Ok () -> outcome
+                | Error diag -> Failed (diag, [ ExecutionEvent.Faulted diag ])
 
         member this.StepInto() : StepOutcome =
             this.Step()
@@ -114,7 +188,7 @@ module Api =
                     if state.PauseRequested then
                         state.Status <- Paused
                         let pauseEvt = ExecutionEvent.Paused (state.StepCount, state.CurrentSpan)
-                        eventLog.Add(pauseEvt)
+                        recordEvent pauseEvt
                         lastOutcome <- StoppedPaused (state.StepCount, [ pauseEvt ])
                         keepGoing <- false
                     else
@@ -148,7 +222,7 @@ module Api =
                     if state.PauseRequested then
                         state.Status <- Paused
                         let pauseEvt = ExecutionEvent.Paused (state.StepCount, state.CurrentSpan)
-                        eventLog.Add(pauseEvt)
+                        recordEvent pauseEvt
                         lastOutcome <- StoppedPaused (state.StepCount, [ pauseEvt ])
                         keepGoing <- false
                     else
@@ -179,7 +253,7 @@ module Api =
                     state.PauseRequested <- false
                     state.Status <- Paused
                     let pauseEvt = ExecutionEvent.Paused (state.StepCount, state.CurrentSpan)
-                    eventLog.Add(pauseEvt)
+                    recordEvent pauseEvt
                     lastOutcome <- StoppedPaused (state.StepCount, [ pauseEvt ])
                     keepGoing <- false
                 else
@@ -220,13 +294,15 @@ module Api =
 
     type ExecutionOptions =
         { OutputSink: BuiltinOutputSink option
-          Limits: ExecutionLimits }
+          Limits: ExecutionLimits
+          Trace: TraceOptions }
 
     [<RequireQualifiedAccess>]
     module ExecutionOptions =
         let defaults: ExecutionOptions =
             { OutputSink = None
-              Limits = ExecutionLimits.defaultLimits }
+              Limits = ExecutionLimits.defaultLimits
+              Trace = TraceOptions.defaults }
 
     [<RequireQualifiedAccess>]
     module LaeEngine =
@@ -238,7 +314,7 @@ module Api =
             | Ok program ->
                 let builtins = { OutputSink = options.OutputSink }
                 let state = Machine.create program builtins options.Limits
-                Ok (ExecutionSession(state))
+                Ok (ExecutionSession(state, options.Trace))
 
         /// Parses source fail-fast and creates an ExecutionSession positioned at Snapshot 0.
         let createSession (source: string) (outputSink: BuiltinOutputSink option) : Result<ExecutionSession, Diagnostic> =

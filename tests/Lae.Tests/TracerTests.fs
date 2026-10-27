@@ -127,8 +127,9 @@ let tracerTests =
                 "    i += 1\n" +
                 "    imprima(i)\n"
             let opts: ExecutionOptions =
-                { OutputSink = Some (fun s -> sinkLines.Add(s))
-                  Limits = { MaxSteps = Some 12; MaxCallDepth = Some 10 } }
+                { ExecutionOptions.defaults with
+                    OutputSink = Some (fun s -> sinkLines.Add(s))
+                    Limits = { ExecutionLimits.defaultLimits with MaxSteps = Some 12; MaxCallDepth = Some 10 } }
             let session =
                 match LaeEngine.createSessionWithOptions src opts with
                 | Ok s -> s
@@ -178,8 +179,9 @@ let tracerTests =
                 "enquanto verdadeiro:\n" +
                 "    continue\n"
             let opts: ExecutionOptions =
-                { OutputSink = None
-                  Limits = { MaxSteps = Some 15; MaxCallDepth = Some 10 } }
+                { ExecutionOptions.defaults with
+                    OutputSink = None
+                    Limits = { ExecutionLimits.defaultLimits with MaxSteps = Some 15; MaxCallDepth = Some 10 } }
             let session =
                 match LaeEngine.createSessionWithOptions src opts with
                 | Ok s -> s
@@ -201,8 +203,9 @@ let tracerTests =
                 "    retorna 1 + desce(n - 1)\n" +
                 "r = desce(5)\n"
             let opts: ExecutionOptions =
-                { OutputSink = None
-                  Limits = { MaxSteps = Some 10_000; MaxCallDepth = Some 5 } }
+                { ExecutionOptions.defaults with
+                    OutputSink = None
+                    Limits = { ExecutionLimits.defaultLimits with MaxSteps = Some 10_000; MaxCallDepth = Some 5 } }
 
             // Exactly 5 active function frames (+ <global> = 6 frames) must succeed
             let okSession =
@@ -252,8 +255,9 @@ let tracerTests =
                 "    retorna rec(n + 1)\n" +
                 "x = rec(1)\n"
             let opts: ExecutionOptions =
-                { OutputSink = None
-                  Limits = { MaxSteps = Some 50_000; MaxCallDepth = Some 500 } }
+                { ExecutionOptions.defaults with
+                    OutputSink = None
+                    Limits = { ExecutionLimits.defaultLimits with MaxSteps = Some 50_000; MaxCallDepth = Some 500 } }
             let session =
                 match LaeEngine.createSessionWithOptions src opts with
                 | Ok s -> s
