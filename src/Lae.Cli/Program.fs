@@ -14,6 +14,7 @@ open Lae.Core.Snapshot
 type private Argument =
     | [<MainCommand; Unique>] Arquivo of string
     | [<Unique>] Ajuda
+    | [<Unique>] Repl
     | [<Unique>] Metricas
     | [<Unique>] Trace
     | [<Unique>] Trace_Json of string
@@ -24,6 +25,7 @@ type private Argument =
             match option with
             | Arquivo _ -> "Arquivo da linguagem com a extensão .lae."
             | Ajuda -> "Mostra as opções de uso."
+            | Repl -> "Abre o interpretador interativo."
             | Metricas -> "Exibe os custos de DSA."
             | Trace -> "Exibe o rastreamento em texto."
             | Trace_Json _ -> "Salva o rastreamento em um arquivo novo."
@@ -31,8 +33,10 @@ type private Argument =
 
 let private usage =
     """Uso: lae [opções] <arquivo.lae>
+     lae [--repl] [--max-passos <inteiro>]
 
   --ajuda                Mostra esta ajuda
+  --repl                 Inicia o interpretador interativo
   --max-passos <limite>  Limita os passos de execução
   --metricas             Mostra os custos de DSA em stderr
   --trace                Mostra o rastreamento em stderr
@@ -201,11 +205,20 @@ let main args =
         else
             match limits (options.TryGetResult Max_Passos), options.TryGetResult Arquivo with
             | Error message, _ -> misuse message
+            | Ok _, Some _ when options.Contains Repl -> misuse "Use --repl sem indicar um arquivo."
             | Ok _, Some path when
                 not (String.Equals(Path.GetExtension path, ".lae", StringComparison.OrdinalIgnoreCase))
                 ->
                 misuse "Informe um arquivo com extensão .lae."
             | Ok config, Some path -> runFile options path config
-            | Ok _, None -> misuse "Informe um arquivo .lae para executar."
+            | Ok _, None when
+                options.Contains Metricas
+                || options.Contains Trace
+                || options.Contains Trace_Json
+                ->
+                misuse "Métricas e rastreamento exigem um arquivo .lae."
+            | Ok config, None ->
+                Repl.run config report
+                0
     with :? ArguParseException ->
         misuse "Confira as opções e os argumentos informados."

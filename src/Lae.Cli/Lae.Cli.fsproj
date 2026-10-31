@@ -7,8 +7,10 @@
     <ProjectReference Include="../Lae.Core/Lae.Core.fsproj" />
     <PackageReference Include="Argu" Version="6.2.5" />
     <PackageReference Include="Spectre.Console" Version="0.57.2" />
+    <PackageReference Include="PrettyPrompt" Version="6.0.5" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="Repl.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
 </Project>
