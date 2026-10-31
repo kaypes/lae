@@ -226,4 +226,151 @@ let traceJsonTests =
             let _ = s.Step()
             Expect.equal s.CurrentSnapshot.StepIndex 4 "Step() após Seek deve retornar ao mais recente e avançar para step 4"
             Expect.equal s.History.Count 5 "Histórico deve conter Snapshots 0..4"
+
+        testCase "Byte-for-byte determinism: repeated runs of pointer/struct/vector program yield identical compact and indented JSON" <| fun () ->
+            let src =
+                "estrutura No:\n" +
+                "    valor: Num\n" +
+                "    prox: *No\n" +
+                "a = No(1, nulo)\n" +
+                "b = No(2, a)\n" +
+                "v = [10, 20, 30]\n" +
+                "p = &v[2]\n" +
+                "inserir(v, 0, 5)\n" +
+                "*p = 99\n" +
+                "imprima(b->valor, b->prox->valor, *p)\n"
+
+            let s1 = createSession src ExecutionOptions.defaults
+            let _ = s1.RunToEnd(CancellationToken.None)
+            let s2 = createSession src ExecutionOptions.defaults
+            let _ = s2.RunToEnd(CancellationToken.None)
+
+            Expect.equal (s1.ExportTraceJson(false)) (s2.ExportTraceJson(false)) "ExportTraceJson(false) deve ser idêntico byte-a-byte entre execuções"
+            Expect.equal (s1.ExportTraceJson(true)) (s2.ExportTraceJson(true)) "ExportTraceJson(true) deve ser idêntico byte-a-byte entre execuções"
+            Expect.equal (s1.ExportSnapshotJson(false)) (s2.ExportSnapshotJson(false)) "ExportSnapshotJson(false) deve ser idêntico byte-a-byte entre execuções"
+
+        testCase "TRACE-03 empty & null probe: empty source and nulo/empty vector produce valid schemaVersion='1.0' JSON and clamped Seek" <| fun () ->
+            // 1. Empty program
+            let emptySession = createSession "" ExecutionOptions.defaults
+            Expect.equal emptySession.History.Count 1 "Programa vazio deve ter Snapshot 0"
+            Expect.equal (emptySession.Seek(-5)).StepIndex 0 "Seek(-5) em histórico de 1 snapshot deve limitar a 0"
+            Expect.equal (emptySession.Seek(99)).StepIndex 0 "Seek(99) em histórico de 1 snapshot deve limitar a 0"
+
+            let emptySnapJson = emptySession.ExportSnapshotJson()
+            use emptySnapDoc = JsonDocument.Parse(emptySnapJson)
+            let snapEl = emptySnapDoc.RootElement.GetProperty("snapshot")
+            Expect.equal (emptySnapDoc.RootElement.GetProperty("schemaVersion").GetString()) "1.0" "schemaVersion deve ser '1.0'"
+            Expect.equal (snapEl.GetProperty("frames").GetArrayLength()) 1 "Programa vazio deve ter 1 frame (<global>)"
+            Expect.equal ((snapEl.GetProperty("frames")[0]).GetProperty("name").GetString()) "<global>" "Frame único deve ser <global>"
+            Expect.equal (snapEl.GetProperty("cells").GetArrayLength()) 0 "Programa vazio deve ter 0 células"
+            Expect.equal (snapEl.GetProperty("structs").GetArrayLength()) 0 "Programa vazio deve ter 0 estruturas"
+            Expect.equal (snapEl.GetProperty("vectors").GetArrayLength()) 0 "Programa vazio deve ter 0 vetores"
+            Expect.equal (snapEl.GetProperty("output").GetArrayLength()) 0 "Programa vazio deve ter 0 linhas de saída"
+
+            let emptyTraceJson = emptySession.ExportTraceJson()
+            use emptyTraceDoc = JsonDocument.Parse(emptyTraceJson)
+            Expect.equal (emptyTraceDoc.RootElement.GetProperty("schemaVersion").GetString()) "1.0" "Trace JSON vazio deve ter schemaVersion='1.0'"
+
+            // 2. nulo value and empty vector
+            let nullSrc =
+                "x = nulo\n" +
+                "v = []\n"
+            let nullSession = createSession nullSrc ExecutionOptions.defaults
+            let _ = nullSession.RunToEnd(CancellationToken.None)
+            let nullSnapJson = nullSession.ExportSnapshotJson()
+            use nullDoc = JsonDocument.Parse(nullSnapJson)
+            let cellsEl = nullDoc.RootElement.GetProperty("snapshot").GetProperty("cells")
+            let mutable foundNullCell = false
+            for c in cellsEl.EnumerateArray() do
+                let origin = c.GetProperty("origin")
+                if origin.GetProperty("kind").GetString() = "globalVar" && origin.GetProperty("name").GetString() = "x" then
+                    foundNullCell <- true
+                    Expect.equal (c.GetProperty("value").GetProperty("kind").GetString()) "null" "Valor nulo deve serializar como kind='null'"
+                    Expect.equal (c.GetProperty("pointerTarget").GetProperty("kind").GetString()) "nullTarget" "PointerTarget de nulo deve ser kind='nullTarget'"
+            Expect.isTrue foundNullCell "Célula global 'x' deve estar presente no JSON"
+
+        testCase "Cyclic struct and cyclic vector serialize cleanly without StackOverflow or JsonException" <| fun () ->
+            let src =
+                "estrutura No:\n" +
+                "    valor: Num\n" +
+                "    prox: *No\n" +
+                "a = No(7, nulo)\n" +
+                "a->prox = a\n" +
+                "v = []\n" +
+                "adicionar(v, v)\n"
+
+            let s = createSession src ExecutionOptions.defaults
+            let _ = s.RunToEnd(CancellationToken.None)
+            Expect.equal s.Status ExecutionStatus.Completed "Programa com ciclos deve completar normalmente"
+
+            let snapJson = s.ExportSnapshotJson()
+            use snapDoc = JsonDocument.Parse(snapJson)
+            Expect.equal (snapDoc.RootElement.GetProperty("schemaVersion").GetString()) "1.0" "Snapshot cíclico deve ter schemaVersion='1.0'"
+            Expect.equal (snapDoc.RootElement.GetProperty("snapshot").GetProperty("structs").GetArrayLength()) 1 "Struct cíclica presente"
+            Expect.equal (snapDoc.RootElement.GetProperty("snapshot").GetProperty("vectors").GetArrayLength()) 1 "Vetor cíclico presente"
+
+            let traceJson = s.ExportTraceJson()
+            use traceDoc = JsonDocument.Parse(traceJson)
+            Expect.equal (traceDoc.RootElement.GetProperty("snapshots").GetArrayLength()) s.History.Count "Trace cíclico completo deve serializar sem erro"
+
+        testCase "TRACE-03 encoding probe: Unicode, PT-BR accents, escapes, and emojis round-trip verbatim and tamanho matches UTF-16 Length" <| fun () ->
+            let expectedStr = "olá \"mundo\" \\ ação 🚀"
+            let src =
+                "s = \"olá \\\"mundo\\\" \\\\ ação 🚀\"\n" +
+                "n = tamanho(s)\n" +
+                "imprima(s)\n"
+
+            let s = createSession src ExecutionOptions.defaults
+            let _ = s.RunToEnd(CancellationToken.None)
+            Expect.equal s.Status ExecutionStatus.Completed "Programa Unicode deve completar"
+
+            // Verify tamanho(s) matches .NET UTF-16 string.Length
+            let gFrame = s.CurrentSnapshot.Frames |> List.last
+            let nVal = s.CurrentSnapshot.Cells[gFrame.Variables["n"]].Value
+            Expect.equal nVal (VNum (float expectedStr.Length)) "tamanho(s) deve coincidir com .NET UTF-16 string.Length"
+
+            // Verify JSON round-trip preserves exact string and PT-BR characters
+            let snapJson = s.ExportSnapshotJson()
+            Expect.isTrue (snapJson.Contains("ação")) "JSON deve preservar caracteres PT-BR UTF-8 diretamente"
+            use snapDoc = JsonDocument.Parse(snapJson)
+            let outArr = snapDoc.RootElement.GetProperty("snapshot").GetProperty("output")
+            Expect.equal (outArr[0].GetString()) expectedStr "String com acentos, aspas, barras e emoji deve fazer round-trip exato via JsonDocument.Parse"
+
+        testCase "Full trace JSON exposes complete schema fields with strictly ascending sorted cell/struct/vector IDs" <| fun () ->
+            let src =
+                "estrutura Par:\n" +
+                "    z: Num\n" +
+                "    a: Num\n" +
+                "p1 = Par(1, 2)\n" +
+                "p2 = Par(3, 4)\n" +
+                "v1 = [10, 20]\n" +
+                "v2 = [30]\n" +
+                "imprima(p1->a + p2->z + v1[0] + v2[0])\n"
+
+            let s = createSession src ExecutionOptions.defaults
+            let _ = s.RunToEnd(CancellationToken.None)
+            let traceJson = s.ExportTraceJson()
+            use doc = JsonDocument.Parse(traceJson)
+            let root = doc.RootElement
+
+            Expect.equal (root.GetProperty("schemaVersion").GetString()) TraceJson.SchemaVersion "schemaVersion presente"
+            Expect.equal (root.GetProperty("traceStatus").GetProperty("kind").GetString()) "active" "traceStatus presente"
+            Expect.equal (root.GetProperty("finalStatus").GetProperty("kind").GetString()) "completed" "finalStatus presente"
+            Expect.isGreaterThan (root.GetProperty("metrics").GetProperty("dsa").GetProperty("allocations").GetInt64()) 0L "metrics.dsa.allocations > 0"
+            Expect.isGreaterThan (root.GetProperty("metrics").GetProperty("interpreter").GetProperty("totalSteps").GetInt64()) 0L "metrics.interpreter.totalSteps > 0"
+            Expect.equal (root.GetProperty("output").GetArrayLength()) 1 "output presente"
+
+            let snapshotsEl = root.GetProperty("snapshots")
+            let lastSnap = snapshotsEl[snapshotsEl.GetArrayLength() - 1]
+
+            let assertStrictlyAscending (arr: JsonElement) (label: string) =
+                let mutable prev = -1
+                for item in arr.EnumerateArray() do
+                    let id = item.GetProperty("id").GetInt32()
+                    Expect.isGreaterThan id prev (sprintf "IDs em %s devem estar em ordem estritamente crescente" label)
+                    prev <- id
+
+            assertStrictlyAscending (lastSnap.GetProperty("cells")) "cells"
+            assertStrictlyAscending (lastSnap.GetProperty("structs")) "structs"
+            assertStrictlyAscending (lastSnap.GetProperty("vectors")) "vectors"
     ]
