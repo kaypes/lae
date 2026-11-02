@@ -122,7 +122,8 @@ module Machine =
           mutable PauseRequested: bool
           mutable CurrentSpan: SourceSpan
           mutable NextFrameId: int
-          mutable AllocsSinceGc: int }
+          mutable AllocsSinceGc: int
+          mutable LastExprValue: Value option }
 
     let private nextStmtSpan (control: Control) (kont: KontFrame list) (fallback: SourceSpan) : SourceSpan =
         match control with
@@ -374,7 +375,8 @@ module Machine =
           PauseRequested = false
           CurrentSpan = initialSpan
           NextFrameId = 1
-          AllocsSinceGc = 0 }
+          AllocsSinceGc = 0
+          LastExprValue = None }
 
     let private requireExactInt32 (value: Value) (label: string) (span: SourceSpan) : Result<int, Diagnostic> =
         match value with
@@ -415,6 +417,10 @@ module Machine =
         | CVal v -> rootValues.Add(v)
         | _ -> ()
 
+        match state.LastExprValue with
+        | Some v -> rootValues.Add(v)
+        | None -> ()
+
         for k in state.Kont do
             match k with
             | KBinOpEval (_, leftVal, _) -> rootValues.Add(leftVal)
@@ -442,6 +448,36 @@ module Machine =
                 GcCollections = state.InterpreterMetrics.GcCollections + 1L
                 GcSweptObjects = state.InterpreterMetrics.GcSweptObjects + int64 swept }
         swept
+
+    /// Prepares an existing persistent REPL MachineState for a new parsed program while preserving
+    /// global bindings, functions, structs, heap cells, output history, and cumulative InterpreterMetrics.
+    /// Resets per-evaluation StepCount to 0 so ExecutionLimits.MaxSteps protects each command independently.
+    let prepareReplEvaluation (state: MachineState) (program: Program) : unit =
+        state.StepCount <- 0
+        state.LastExprValue <- None
+        state.Control <- CBlock program.Statements
+        state.Kont <- []
+        state.Status <- Ready
+        state.PauseRequested <- false
+        state.CurrentSpan <-
+            match program.Statements with
+            | first :: _ -> Stmt.span first
+            | [] -> SourceSpan.zero
+
+    /// Unwinds any non-global call frames and continuations after a runtime fault in REPL mode,
+    /// invalidating popped stack frames and running GC while keeping <global> state intact.
+    let unwindToGlobalAfterFault (state: MachineState) : unit =
+        for frame in state.CallStack do
+            if frame.Id <> FrameId 0 then
+                state.Memory.InvalidateFrame(frame.Id) |> ignore
+        let globalFrame = List.last state.CallStack
+        state.CallStack <- [ globalFrame ]
+        state.Kont <- []
+        state.Control <- CHalted
+        state.Status <- Ready
+        state.PauseRequested <- false
+        state.LastExprValue <- None
+        collectGarbage state |> ignore
 
     /// Advances the pure iterative CEK machine by one macro-step (statement or function entry/return per D-09).
     /// Zero .NET call-stack recursion, zero OS threads.
@@ -1705,6 +1741,8 @@ module Machine =
                                 boundaryReached <- true
                         | KDropExpr sp :: rest ->
                             state.Kont <- rest
+                            if state.CallStack.Length = 1 then
+                                state.LastExprValue <- Some value
                             state.InterpreterMetrics <- { state.InterpreterMetrics with TotalSteps = state.InterpreterMetrics.TotalSteps + 1L }
                             state.StepCount <- state.StepCount + 1
                             events.Add(StepCompleted (state.StepCount, sp))
