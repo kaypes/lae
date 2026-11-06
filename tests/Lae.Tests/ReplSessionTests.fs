@@ -147,4 +147,20 @@ let replSessionTests =
         testCase "C# consumer: basic ExecutionSession with Action<string> and ReplSession" (fun () ->
             LaeCSharpConsumerTests.VerifyBasicSessionAndRepl()
         )
+
+        testCase "C# consumer: TryCreateSession, stepping, StepBack/Seek, metrics and versioned JSON" (fun () ->
+            LaeCSharpConsumerTests.VerifyTryCreateSessionSteppingMetricsAndJson()
+        )
+
+        testCase "C# consumer: CreateSession LaeDiagnosticException, FormatDiagnostic and zero-exception TryCreateSession" (fun () ->
+            LaeCSharpConsumerTests.VerifyDiagnosticExceptionAndZeroExceptionTryCreate()
+        )
+
+        testCase "C# consumer: ReplSession persistence, fault recovery, GetVariables and Reset" (fun () ->
+            LaeCSharpConsumerTests.VerifyReplPersistenceFaultRecoveryVariablesAndReset()
+        )
+
+        testCase "C# consumer: TraceOptions.disabled and StopExecution policy (LAE3017)" (fun () ->
+            LaeCSharpConsumerTests.VerifyTraceOptionsDisabledAndStopExecutionPolicy()
+        )
     ]
