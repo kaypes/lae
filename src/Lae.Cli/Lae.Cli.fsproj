@@ -6,6 +6,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Lae.Core\Lae.Core.fsproj" />
+    <PackageReference Include="Argu" />
+    <PackageReference Include="Spectre.Console" />
   </ItemGroup>
 
   <ItemGroup>

@@ -7,6 +7,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Lae.Core\Lae.Core.fsproj" />
+    <ProjectReference Include="..\..\src\Lae.Cli\Lae.Cli.fsproj" />
     <ProjectReference Include="..\Lae.CSharpTests\Lae.CSharpTests.csproj" />
   </ItemGroup>
 
@@ -32,6 +33,7 @@
     <Compile Include="MetricsTests.fs" />
     <Compile Include="TraceJsonTests.fs" />
     <Compile Include="ReplSessionTests.fs" />
+    <Compile Include="CliIntegrationTests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
 </Project>

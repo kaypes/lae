@@ -3,6 +3,8 @@
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
   </PropertyGroup>
   <ItemGroup>
+    <PackageVersion Include="Argu" Version="6.2.5" />
+    <PackageVersion Include="Spectre.Console" Version="0.57.2" />
     <PackageVersion Include="FsLexYacc" Version="13.0.0" />
     <PackageVersion Include="FsLexYacc.Runtime" Version="13.0.0" />
     <PackageVersion Include="Expecto" Version="11.1.1" />
