@@ -14,6 +14,7 @@ open Lae.Core.Snapshot
 type private Arguments =
     | [<MainCommand; Unique>] Arquivo of caminho: string
     | [<Unique>] Ajuda
+    | [<Unique>] Repl
     | [<Unique>] Max_Passos of inteiro: string
     | [<Unique>] Metricas
     | [<Unique>] Trace
@@ -23,6 +24,7 @@ type private Arguments =
             match arg with
             | Arquivo _ -> "Arquivo .lae a executar."
             | Ajuda -> "Mostra esta ajuda."
+            | Repl -> "Abre o REPL interativo."
             | Max_Passos _ -> "Limita o número de passos de execução."
             | Metricas -> "Mostra as métricas de DSA."
             | Trace -> "Mostra os passos do rastreamento."
@@ -30,8 +32,10 @@ type private Arguments =
 
 let private help =
     """Uso: lae [opções] <arquivo.lae>
+     lae [--repl] [--max-passos <inteiro>]
 
   --ajuda                  Mostra esta ajuda
+  --repl                   Abre o REPL interativo
   --max-passos <inteiro>   Limita os passos (inteiro positivo)
   --metricas               Mostra as métricas de DSA em stderr
   --trace                  Mostra passos, linhas e estados em stderr
@@ -149,7 +153,11 @@ let main args =
             | Error message, _ -> usageError message
             | Ok _, Some path when path.StartsWith("--", StringComparison.Ordinal) || not (String.Equals(Path.GetExtension(path), ".lae", StringComparison.OrdinalIgnoreCase)) ->
                 usageError "Informe um arquivo com extensão .lae."
+            | Ok _, Some _ when arguments.Contains Arguments.Repl ->
+                usageError "Use --repl sem indicar um arquivo."
             | Ok limits, Some path -> executeFile path limits arguments
-            | Ok _, None -> usageError "Informe um arquivo .lae."
+            | Ok _, None when arguments.Contains Metricas || arguments.Contains Trace || arguments.Contains Trace_Json ->
+                usageError "As opções de métricas e trace exigem um arquivo .lae."
+            | Ok limits, None -> Repl.run limits reportError
     with :? ArguParseException ->
         usageError "Confira as opções e os argumentos informados."
