@@ -1,0 +1,47 @@
+{
+  "name": "lae-vscode",
+  "displayName": "lae",
+  "description": "Autocomplete, realce de sintaxe e diagnósticos em português para a linguagem lae",
+  "version": "0.0.2",
+  "publisher": "kaypes",
+  "repository": "https://github.com/kaypes/lae.git",
+  "engines": {
+    "vscode": "^1.103.0"
+  },
+  "categories": ["Programming Languages"],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "lae",
+        "aliases": ["lae"],
+        "extensions": [".lae"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "lae",
+        "scopeName": "source.lae",
+        "path": "./syntaxes/lae.tmLanguage.json"
+      }
+    ],
+    "configurationDefaults": {
+      "[lae]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 4,
+        "editor.detectIndentation": false
+      }
+    }
+  },
+  "scripts": {
+    "build": "dotnet publish ../../src/Lae.EditorDiagnostics/Lae.EditorDiagnostics.fsproj -c Release --self-contained false -p:UseAppHost=false -o ./bin",
+    "test": "node --test",
+    "vscode:prepublish": "npm run build"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1",
+    "vscode-languageserver": "^9.0.1",
+    "vscode-languageserver-textdocument": "^1.0.12"
+  }
+}

@@ -1,0 +1,6 @@
+.vscode/**
+.gitignore
+package-lock.json
+test/**
+*.vsix
+bin/*.pdb

@@ -1,6 +1,7 @@
 <Solution>
   <Project Path="src/Lae.Core/Lae.Core.fsproj" />
   <Project Path="src/Lae.Cli/Lae.Cli.fsproj" />
+  <Project Path="src/Lae.EditorDiagnostics/Lae.EditorDiagnostics.fsproj" />
   <Project Path="tests/Lae.CSharpTests/Lae.CSharpTests.csproj" />
   <Project Path="tests/Lae.Tests/Lae.Tests.fsproj" />
 </Solution>

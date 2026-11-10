@@ -1,0 +1,28 @@
+{
+  "name": "lae",
+  "scopeName": "source.lae",
+  "patterns": [
+    { "include": "#block-comment" },
+    { "name": "comment.line.number-sign.lae", "match": "#.*$" },
+    {
+      "name": "string.quoted.double.lae",
+      "begin": "\"",
+      "end": "\"|$",
+      "patterns": [{ "name": "constant.character.escape.lae", "match": "\\\\." }]
+    },
+    { "name": "keyword.control.lae", "match": "\\b(?:se|senao|enquanto|para|em|passo|retorna|pare|continue)\\b" },
+    { "name": "keyword.operator.logical.lae", "match": "\\b(?:e|ou|nega)\\b" },
+    { "name": "storage.type.lae", "match": "\\b(?:func|estrutura|const)\\b" },
+    { "name": "constant.language.lae", "match": "\\b(?:verdadeiro|falso|nulo)\\b" },
+    { "name": "constant.numeric.lae", "match": "\\b[0-9]+(?:\\.[0-9]+)?\\b" },
+    { "name": "keyword.operator.lae", "match": "->|\\.\\.|//=?|[+*/%<>=!-]=?|&" }
+  ],
+  "repository": {
+    "block-comment": {
+      "name": "comment.block.lae",
+      "begin": "#\\[\\[",
+      "end": "\\]\\]",
+      "patterns": [{ "include": "#block-comment" }]
+    }
+  }
+}
