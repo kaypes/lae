@@ -35,6 +35,11 @@
     <Compile Include="ReplSessionTests.fs" />
     <Compile Include="CliIntegrationTests.fs" />
     <Compile Include="CliReplTests.fs" />
+    <Compile Include="ExampleConformanceTests.fs" />
     <Compile Include="Program.fs" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="../../exemplo_completo.lae" Link="exemplo_completo.lae" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Fixtures/exemplo_completo.stdout.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
