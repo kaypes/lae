@@ -5,6 +5,7 @@ const {
     createConnection, DiagnosticSeverity, TextDocuments, TextDocumentSyncKind,
 } = require("vscode-languageserver/node");
 const { TextDocument } = require("vscode-languageserver-textdocument");
+const { complete } = require("./completion");
 
 const connection = createConnection();
 const documents = new TextDocuments(TextDocument);
@@ -66,8 +67,14 @@ function schedule(document) {
 connection.onInitialize(() => ({
     capabilities: {
         textDocumentSync: TextDocumentSyncKind.Incremental,
+        completionProvider: { triggerCharacters: [">"] },
     },
 }));
+
+connection.onCompletion(({ textDocument: { uri }, position, context }) => {
+    const document = documents.get(uri);
+    return document ? complete(document, position, context?.triggerCharacter) : [];
+});
 
 documents.onDidChangeContent(({ document }) => schedule(document));
 documents.onDidClose(({ document: { uri } }) => {

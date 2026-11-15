@@ -71,3 +71,79 @@ test('publica diagnósticos do parser e os atualiza após edição e fechamento'
     await client.sendNotification('exit');
     assert.deepEqual(await exited, [0, null]);
 });
+
+test('completa linguagem e declarações em documentos ainda incompletos', { timeout: 10_000 }, async (t) => {
+    const { client } = connect(t);
+    client.listen();
+    const { capabilities } = await client.sendRequest('initialize', { processId: process.pid, rootUri: null, capabilities: {} });
+    assert.deepEqual(capabilities.completionProvider.triggerCharacters, ['>']);
+    await client.sendNotification('initialized', {});
+
+    const text = [
+        'estrutura Nó:',
+        '    próximo: Nó',
+        'const LIMITE = 10',
+        'func soma(',
+        '    parcela: Num, outra: Num',
+        '):',
+        '    contador = 1',
+        '    para índice em 0..2:',
+        '        se',
+        '#[[ #[[ ]]',
+        'func oculta():',
+        ']]',
+        'valor = soma(parcela: 1, outrXXX)',
+        'valor = Nó(pró)',
+        'valor->',
+        'valor = "func inventada()"',
+        '# se',
+        'func nova() -> Nu',
+        'valor = 2 >'
+    ].join('\r\n');
+    await client.sendNotification('textDocument/didOpen', {
+        textDocument: { uri, languageId: 'lae', version: 1, text }
+    });
+    const complete = async (line, character, triggerCharacter) => {
+        const items = await client.sendRequest('textDocument/completion', {
+            textDocument: { uri },
+            position: { line, character },
+            context: triggerCharacter ? { triggerKind: 2, triggerCharacter } : { triggerKind: 1 }
+        });
+        return new Map(items.map(item => [item.label, item]));
+    };
+
+    const general = await complete(8, 10);
+    for (const name of [
+        'se', 'senao', 'enquanto', 'nulo', 'Bool', 'Num', 'imprima', 'afirme', 'tamanho',
+        'adicionar', 'inserir', 'remover', 'LIMITE', 'soma', 'Nó', 'parcela', 'contador', 'índice'
+    ]) {
+        assert.ok(general.has(name), `Sugestão esperada: ${name}`);
+    }
+    assert.deepEqual(general.get('senao').textEdit, {
+        range: { start: { line: 8, character: 8 }, end: { line: 8, character: 10 } },
+        newText: 'senao'
+    });
+    assert.ok(!general.has('oculta'));
+    assert.ok(!general.has('inventada'));
+
+    const call = await complete(12, 29);
+    assert.deepEqual(call.get('outra').textEdit, {
+        range: { start: { line: 12, character: 25 }, end: { line: 12, character: 32 } },
+        newText: 'outra: '
+    });
+    assert.ok(!call.has('contador'));
+    assert.equal((await complete(13, 14)).get('próximo').textEdit.newText, 'próximo: ');
+    assert.deepEqual([...(await complete(14, 7, '>')).keys()], ['próximo']);
+    assert.equal((await complete(15, 14)).size, 0);
+    assert.equal((await complete(16, 4)).size, 0);
+    assert.deepEqual([...(await complete(17, 17)).keys()], ['Num', 'Bool', 'String', 'Nó']);
+    assert.equal((await complete(18, 11, '>')).size, 0);
+
+    await client.sendNotification('textDocument/didChange', {
+        textDocument: { uri, version: 2 },
+        contentChanges: [{ text: 'nova_variável = 1\nnov' }]
+    });
+    const edited = await complete(1, 3);
+    assert.ok(edited.has('nova_variável'));
+    assert.ok(!edited.has('soma'));
+});
