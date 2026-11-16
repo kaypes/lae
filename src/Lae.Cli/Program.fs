@@ -48,9 +48,14 @@ let private usageError message =
     Console.Error.WriteLine("Consulte lae --ajuda.")
     2
 
-let private reportError message =
+let private reportError (message: string) =
+    let message =
+        message.Replace("\r\n", "\n").ToCharArray()
+        |> Array.map (fun ch -> if Char.IsControl(ch) && ch <> '\n' && ch <> '\t' then '�' else ch)
+        |> String
+
     if Console.IsErrorRedirected || not (isNull (Environment.GetEnvironmentVariable("NO_COLOR"))) then
-        Console.Error.WriteLine(message: string)
+        Console.Error.WriteLine(message)
     else
         let console = AnsiConsole.Create(AnsiConsoleSettings(Out = AnsiConsoleOutput(Console.Error)))
         console.Write(Text(message, Style(Color.Red)))

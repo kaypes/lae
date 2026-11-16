@@ -83,6 +83,11 @@ let cliRunner =
                     Expect.stringContains errors diagnostic "Código do core"
                     Expect.stringContains errors "^" "Cursor da fonte"
                     Expect.isFalse (errors.Contains("\u001b")) "Saída redirecionada sem ANSI")
+            withScript "imprima(\u001b[31m)\n" (fun path ->
+                let code, _, errors = run [path]
+                Expect.equal code 1 "Caractere de controle inválido na fonte"
+                Expect.stringContains errors "LAE1006" "Diagnóstico léxico preservado"
+                Expect.isFalse (errors.Contains("\u001b")) "Diagnóstico não repassa escapes da fonte")
 
         testCase "Valida MaxSteps e aplica o limite exato" <| fun _ ->
             withScript "imprima(1)\nimprima(2)\n" (fun path ->
