@@ -19,6 +19,7 @@ module internal Bytecode =
         | Save of BinOp option
         | ReadAddress
         | PointerAddress
+        | Dereference
         | FieldAddress of string
         | CheckVector
         | IndexAddress
@@ -43,6 +44,7 @@ module internal Bytecode =
         | LoopTransfer of target: int * release: int option
         | Return
         | InvalidJump of keyword: string
+        | InvalidTarget of message: string
         | Unsupported of message: string
         | Boundary
         | Stop
@@ -101,11 +103,13 @@ module internal Bytecode =
         | EString(value, _) -> emit (Push(VString value))
         | ENull _ -> emit (Push VNull)
         | EVar(name, _) -> emit (Load name)
-        | EUnary(UnaryOp.AddrOf, target, _) -> address emitter target
-        | EUnary(UnaryOp.Deref, _, _)
+        | EUnary(UnaryOp.AddrOf, target, span) -> address emitter span target
+        | EUnary(UnaryOp.Deref, pointer, _) ->
+            evaluate pointer
+            emit Dereference
         | EFieldAccess _
         | EIndex _ ->
-            address emitter expr
+            address emitter (Expr.span expr) expr
             emit ReadAddress
         | EUnary(operation, inner, _) ->
             evaluate inner
@@ -138,7 +142,7 @@ module internal Bytecode =
         | ERange _ -> emit (Unsupported "Intervalos só podem ser usados no cabeçalho de 'para'.")
         | ECall _ -> emit (Unsupported "A chamada precisa do nome de uma função ou estrutura.")
 
-    and private address (emitter: Emitter) expr =
+    and private address (emitter: Emitter) invalidSpan expr =
         let emit = emitter.Emit(Expr.span expr)
 
         match expr with
@@ -154,7 +158,7 @@ module internal Bytecode =
             emit CheckVector
             expression emitter index
             emit IndexAddress
-        | _ -> emit (Unsupported "Esperava uma variável, desreferência, campo ou elemento de vetor.")
+        | _ -> emitter.Emit invalidSpan (InvalidTarget "Não é possível obter o endereço ('&') desta expressão.")
 
     let private defaults (fields: StructFieldDecl list) span =
         let emitter = Emitter()
@@ -221,8 +225,8 @@ module internal Bytecode =
             | EVar(name, location) -> emitter.Emit location (Address(name, true))
             | EIndex _
             | EFieldAccess _
-            | EUnary(UnaryOp.Deref, _, _) -> address emitter target
-            | _ -> emit (Unsupported "Alvo de atribuição inválido.")
+            | EUnary(UnaryOp.Deref, _, _) -> address emitter (Expr.span target) target
+            | _ -> emitter.Emit (Expr.span target) (InvalidTarget "Alvo de atribuição inválido.")
 
             evaluate value
             emit (Save(compound operation))

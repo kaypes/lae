@@ -38,3 +38,19 @@ let instructions =
                 | _ -> None)
 
         Expect.sequenceEqual calls [ "cria"; "cria" ] "A chamada registra sua entrada e seu retorno"
+
+[<Tests>]
+let invalidTargets =
+    testCase "Posiciona erros de tipo em alvos de atribuição e de endereço"
+    <| fun () ->
+        for source, column in [ "1 = 2", 1; "p = &1", 5 ] do
+            let program =
+                Parser.parse source |> Result.defaultWith (fun error -> failtest error.Message)
+
+            let machine = create program BuiltinContext.empty ExecutionLimits.defaultLimits
+
+            match step machine with
+            | Failed(error, _) ->
+                Expect.equal error.Code Diagnostics.DiagnosticCodes.TypeError "Alvo inválido é erro de tipo"
+                Expect.equal error.Span.StartCol column "O span indica o alvo ou o operador de endereço"
+            | outcome -> failtestf "Esperava erro em %s, recebeu %A" source outcome

@@ -557,8 +557,11 @@ module Machine =
                 let id = cellId (stack.Pop()) span
                 stack.Push(require (state.Memory.Read(id, span)))
             | PointerAddress ->
-                let id = cellId (stack.Peek()) span
-                require (state.Memory.Read(id, span)) |> ignore
+                cellId (stack.Peek()) span |> ignore
+                count state pointerCost
+            | Dereference ->
+                let id = cellId (stack.Pop()) span
+                stack.Push(require (state.Memory.Read(id, span)))
                 count state pointerCost
             | FieldAddress name ->
                 let id = fieldId state.Memory (stack.Pop()) name span
@@ -656,6 +659,12 @@ module Machine =
                     DiagnosticCodes.InvalidControlFlow
                     $"'{keyword}' só pode ser usado dentro de um laço."
                     "Mova a instrução para um laço da função atual."
+                    span
+            | InvalidTarget message ->
+                fail
+                    DiagnosticCodes.TypeError
+                    message
+                    "Use uma variável, campo, elemento de vetor ou desreferência."
                     span
             | Unsupported message ->
                 fail DiagnosticCodes.UnsupportedOperation message "Confira a sintaxe da expressão." span
