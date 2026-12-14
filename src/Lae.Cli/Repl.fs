@@ -15,7 +15,7 @@ let private controls =
   :ajuda   Mostra os comandos
   :vars    Lista as variáveis
   :limpar  Reinicia a sessão
-  :sair    Encerra a sessão
+  :sair    Encerra a sessão (ou Ctrl+C)
 
 Enter continua após ':' ou dentro de um delimitador aberto.
 Shift+Enter adiciona uma linha. Enter avalia o trecho completo.
@@ -136,6 +136,8 @@ let private terminal dispatch =
 
             if line.IsSuccess then
                 running <- dispatch line.CancellationToken line.Text
+            else
+                running <- false
     finally
         (prompt :> IAsyncDisposable).DisposeAsync().AsTask().GetAwaiter().GetResult()
 
