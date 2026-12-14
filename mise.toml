@@ -1,0 +1,6 @@
+[tools]
+
+dotnet = "11"
+"dotnet:fantomas" = "7"
+"dotnet:fsautocomplete" = "latest"
+node = "22"
