@@ -1,5 +1,16 @@
 #!/usr/bin/env sh
 set -eu
 
-SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-exec node "$SCRIPT_DIR/../vscode/server.js" --stdio "$@"
+SCRIPT_PATH="$0"
+if command -v readlink >/dev/null 2>&1; then
+    RESOLVED="$(readlink -f -- "$SCRIPT_PATH" 2>/dev/null || true)"
+    if [ -n "$RESOLVED" ]; then
+        SCRIPT_PATH="$RESOLVED"
+    fi
+fi
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)"
+if [ "$#" -eq 0 ]; then
+    exec node "$SCRIPT_DIR/../vscode/server.js" --stdio
+fi
+exec node "$SCRIPT_DIR/../vscode/server.js" "$@"

@@ -25,6 +25,9 @@ module.exports = grammar({
         $.const_declaration,
         $.field_access,
         $.call_expression,
+        $.block,
+        $.parenthesized,
+        $.bracketed,
         $.keyword,
         $.logical_operator,
         $.boolean,
@@ -35,6 +38,12 @@ module.exports = grammar({
         $.punctuation,
         $.identifier,
       ),
+
+    block: ($) => seq("{", repeat($._item), "}"),
+
+    parenthesized: ($) => seq("(", repeat($._item), ")"),
+
+    bracketed: ($) => seq("[", repeat($._item), "]"),
 
     function_declaration: ($) =>
       prec(
@@ -77,7 +86,7 @@ module.exports = grammar({
         1,
         seq(
           field("function", $.identifier),
-          "(",
+          $.parenthesized,
         ),
       ),
 
@@ -145,7 +154,7 @@ module.exports = grammar({
         "&",
       ),
 
-    punctuation: (_) => choice("(", ")", "[", "]", "{", "}", ",", ":"),
+    punctuation: (_) => choice(",", ":"),
 
     line_comment: (_) => token(prec(-1, /#[^\r\n]*/)),
 
