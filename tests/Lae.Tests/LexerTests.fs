@@ -173,7 +173,7 @@ let lexerTests =
             testCase "Unicode identifiers lex as Ident while ASCII keywords lex as keyword tokens"
             <| fun () ->
                 let src =
-                    "número ação_1 próximo _índice func estrutura se senao enquanto para em passo retorna const pare continue verdadeiro falso nulo nega e ou\n"
+                    "número ação_1 próximo _índice func registro se senao enquanto para em passo retorna const pare continue verdadeiro falso nulo nega e ou\n"
 
                 let kinds = kindsOf src
 
@@ -185,7 +185,7 @@ let lexerTests =
                         TokenKind.Ident "próximo"
                         TokenKind.Ident "_índice"
                         TokenKind.KwFunc
-                        TokenKind.KwEstrutura
+                        TokenKind.KwRegistro
                         TokenKind.KwSe
                         TokenKind.KwSenao
                         TokenKind.KwEnquanto

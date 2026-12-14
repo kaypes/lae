@@ -13,7 +13,7 @@ module Parser =
         | TokenKind.String value -> Syntax.STRING value
         | TokenKind.Ident value -> Syntax.IDENT value
         | TokenKind.KwFunc -> Syntax.FUNC
-        | TokenKind.KwEstrutura -> Syntax.ESTRUTURA
+        | TokenKind.KwRegistro -> Syntax.REGISTRO
         | TokenKind.KwSe -> Syntax.SE
         | TokenKind.KwSenao -> Syntax.SENAO
         | TokenKind.KwEnquanto -> Syntax.ENQUANTO

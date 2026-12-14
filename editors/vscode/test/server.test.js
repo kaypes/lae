@@ -80,7 +80,7 @@ test('completa linguagem e declarações em documentos ainda incompletos', { tim
     await client.sendNotification('initialized', {});
 
     const text = [
-        'estrutura Nó:',
+        'registro Nó:',
         '    próximo: Nó',
         'const LIMITE = 10',
         'func soma(',

@@ -12,7 +12,7 @@
     },
     { "name": "keyword.control.lae", "match": "\\b(?:se|senao|enquanto|para|em|passo|retorna|pare|continue)\\b" },
     { "name": "keyword.operator.logical.lae", "match": "\\b(?:e|ou|nega)\\b" },
-    { "name": "storage.type.lae", "match": "\\b(?:func|estrutura|const)\\b" },
+    { "name": "storage.type.lae", "match": "\\b(?:func|registro|const)\\b" },
     { "name": "constant.language.lae", "match": "\\b(?:verdadeiro|falso|nulo)\\b" },
     { "name": "constant.numeric.lae", "match": "\\b[0-9]+(?:\\.[0-9]+)?\\b" },
     { "name": "keyword.operator.lae", "match": "->|\\.\\.|//=?|[+*/%<>=!-]=?|&" }

@@ -176,7 +176,7 @@ let parserTests =
                 expectSyntaxError DiagnosticCodes.UnexpectedToken "x = + *\n"
 
             testCase
-                "PARSE-03: informative type annotations on vars, const, estrutura fields, func params and return types"
+                "PARSE-03: informative type annotations on vars, const, registro fields, func params and return types"
             <| fun () ->
                 let src =
                     "a: Num = 1\n"
@@ -189,7 +189,7 @@ let parserTests =
                     + "semTipo = 42\n"
                     + "const LIM: Num = 10\n"
                     + "const SEM = 20\n"
-                    + "estrutura No:\n"
+                    + "registro No:\n"
                     + "    valor: Num\n"
                     + "    prox: *No = nulo\n"
                     + "    livre\n"

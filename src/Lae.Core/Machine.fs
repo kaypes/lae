@@ -227,8 +227,8 @@ module Machine =
                     | None when isStructure ->
                         fail
                             DiagnosticCodes.UndefinedField
-                            $"A estrutura '{name}' não tem o campo '{label}'."
-                            "Use um dos nomes declarados na estrutura."
+                            $"O registro '{name}' não tem o campo '{label}'."
+                            "Use um dos nomes declarados no registro."
                             location
                     | None -> argumentError $"'{name}' não aceita um argumento chamado '{label}'." location
 
@@ -355,8 +355,8 @@ module Machine =
             | None, None ->
                 fail
                     DiagnosticCodes.UndefinedVariable
-                    $"Função ou estrutura '{name}' não foi definida."
-                    "Declare a função ou estrutura antes de chamá-la."
+                    $"Função ou registro '{name}' não foi definido."
+                    "Declare a função ou o registro antes de chamá-lo."
                     span
 
     let private leaveFunction (state: MachineState) (events: ResizeArray<ExecutionEvent>) span =
@@ -408,15 +408,15 @@ module Machine =
             fail
                 DiagnosticCodes.NullDereference
                 $"Não é possível acessar '{name}' em 'nulo'."
-                "Compare a estrutura com 'nulo' antes de usar '->'."
+                "Compare o registro com 'nulo' antes de usar '->'."
                 span
         | VCellPtr _ ->
             fail
                 DiagnosticCodes.TypeError
-                $"O campo '{name}' exige uma referência de Estrutura."
+                $"O campo '{name}' exige uma referência de Registro."
                 $"Use '(*p)->{name}' para ler a célula antes de acessar o campo."
                 span
-        | _ -> typeFault "Estrutura para '->'" value span
+        | _ -> typeFault "Registro para '->'" value span
 
     let private boolean value span =
         match value with
@@ -632,7 +632,7 @@ module Machine =
                         }
 
                     state.ObjectsSinceCollection <- state.ObjectsSinceCollection + 1
-                | _ -> invalidOp "Estrutura fora do construtor."
+                | _ -> invalidOp "Registro fora do construtor."
             | CheckInteger label -> integer64 label span (stack.Peek()) |> require |> ignore
             | RangeLoop slot ->
                 let readNumber () =

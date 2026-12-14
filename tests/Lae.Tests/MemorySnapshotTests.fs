@@ -29,7 +29,7 @@ let memorySnapshotTests =
                 "TRACE-02 tracer: snapshot projects Structs, Vectors, Frames, Output, and exact PointerTarget variants"
             <| fun () ->
                 let src =
-                    "estrutura No:\n"
+                    "registro No:\n"
                     + "    valor: Num\n"
                     + "    prox: *No\n"
                     + "a = No(42)\n"
@@ -233,7 +233,7 @@ let memorySnapshotTests =
                 "TRACE-02: Cyclic structs and self-referential vectors snapshot safely with cycle-safe FormattedValue"
             <| fun () ->
                 let src =
-                    "estrutura No:\n"
+                    "registro No:\n"
                     + "    valor: Num\n"
                     + "    prox: *No\n"
                     + "a = No(1)\n"
@@ -293,7 +293,7 @@ let memorySnapshotTests =
                 Expect.stringContains
                     aCell.FormattedValue
                     "<ciclo"
-                    "FormattedValue de estrutura cíclica deve conter '<ciclo'"
+                    "FormattedValue de registro cíclico deve conter '<ciclo'"
 
                 Expect.stringContains
                     vCell.FormattedValue

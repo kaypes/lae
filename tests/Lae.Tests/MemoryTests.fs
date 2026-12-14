@@ -189,7 +189,7 @@ let memoryTests =
                 match store.GetStructFieldCell(inst.Id, "inexistente", sp) with
                 | Error diag ->
                     Expect.equal diag.Code DiagnosticCodes.UndefinedField "Campo indefinido deve emitir LAE3013"
-                    Expect.stringContains diag.Message "No" "Mensagem deve citar o nome da estrutura"
+                    Expect.stringContains diag.Message "No" "Mensagem deve citar o nome do registro"
                     Expect.stringContains diag.Message "inexistente" "Mensagem deve citar o campo"
                 | Ok cid -> failtestf "Esperava LAE3013, obteve %A" cid
 
@@ -384,7 +384,7 @@ let memoryTests =
 
                 store.Write(aProx, VStructPtr a.Id, sp) |> ignore
                 let selfFmt = formatValueWithStore store (VStructPtr a.Id)
-                Expect.equal selfFmt "No(valor: 1, prox: <ciclo No#1>)" "Auto-ciclo de estrutura formatado com marcador"
+                Expect.equal selfFmt "No(valor: 1, prox: <ciclo No#1>)" "Auto-ciclo de registro formatado com marcador"
 
                 // Mutual cycle
                 let n1, _ = store.AllocateStruct("No", [ ("valor", VNum 10.0); ("prox", VNull) ])
@@ -493,7 +493,7 @@ let memoryTests =
                     store.CollectUnreachable([ VCellPtr keptFieldCid; VVectorRef keptVec.Id ], [])
 
                 Expect.isGreaterThan removed 0 "Deve coletar objetos inalcançáveis"
-                Expect.isSome (store.TryGetStruct(keptStruct.Id)) "Estrutura dona de VCellPtr vivo deve permanecer viva"
+                Expect.isSome (store.TryGetStruct(keptStruct.Id)) "Registro dono de VCellPtr vivo deve permanecer vivo"
                 Expect.isSome (store.TryGetVector(keptVec.Id)) "Vetor raiz deve permanecer vivo"
                 Expect.isNone (store.TryGetStruct(deadA.Id)) "Ciclo inalcançável deadA deve ser coletado"
                 Expect.isNone (store.TryGetStruct(deadB.Id)) "Ciclo inalcançável deadB deve ser coletado"
