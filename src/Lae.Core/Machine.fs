@@ -103,7 +103,7 @@ module Machine =
         member val InterpreterMetrics = InterpreterMetrics.empty with get, set
 
     let create program builtins limits =
-        MachineState(compile program, builtins, limits)
+        MachineState(compile true program, builtins, limits)
 
     let metricsReport (state: MachineState) =
         {
@@ -143,7 +143,7 @@ module Machine =
         swept
 
     let prepareReplEvaluation (state: MachineState) program =
-        let code = compile program
+        let code = compile false program
         state.Values.Clear()
         state.Cursors <- [ cursor Program code 0 ]
         state.StepCount <- 0

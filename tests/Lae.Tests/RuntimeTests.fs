@@ -54,3 +54,41 @@ let invalidTargets =
                 Expect.equal error.Code Diagnostics.DiagnosticCodes.TypeError "Alvo inválido é erro de tipo"
                 Expect.equal error.Span.StartCol column "O span indica o alvo ou o operador de endereço"
             | outcome -> failtestf "Esperava erro em %s, recebeu %A" source outcome
+
+[<Tests>]
+let automaticMain =
+    testList
+        "Execução automática de main()"
+        [
+            testCase "Executa func main() automaticamente sem chamada no fim do arquivo"
+            <| fun () ->
+                let source =
+                    "registro No:\n"
+                    + "    val: Num\n"
+                    + "    prox: No\n\n"
+                    + "func main():\n"
+                    + "    p = No(3, No(9))\n"
+                    + "    imprima(p->val)\n"
+                    + "    imprima(p->prox->val)\n"
+
+                let session = LaeEngine.CreateSession(source)
+                session.RunToEnd() |> ignore
+                Expect.isTrue session.IsCompleted "Programa com main() deve concluir"
+                Expect.sequenceEqual session.Output [ "3"; "9" ] "main() deve rodar automaticamente"
+
+            testCase "Não executa main() duas vezes se já houver chamada explícita no topo"
+            <| fun () ->
+                let source = "func main():\n    imprima(42)\n\nmain()\n"
+                let session = LaeEngine.CreateSession(source)
+                session.RunToEnd() |> ignore
+                Expect.isTrue session.IsCompleted "Programa deve concluir"
+                Expect.sequenceEqual session.Output [ "42" ] "main() não deve rodar duplicado"
+
+            testCase "Não executa main() automaticamente no REPL"
+            <| fun () ->
+                let repl = LaeEngine.CreateRepl()
+                let defined = repl.Evaluate("func main():\n    imprima(99)\n") |> Result.defaultWith (fun e -> failtest e.Message)
+                Expect.isEmpty defined.Output "Definir main() no REPL não deve executá-la"
+                let called = repl.Evaluate("main()\n") |> Result.defaultWith (fun e -> failtest e.Message)
+                Expect.sequenceEqual called.Output [ "99" ] "Chamar main() no REPL deve executá-la"
+        ]
