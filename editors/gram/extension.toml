@@ -1,0 +1,16 @@
+id = "lae"
+name = "lae"
+version = "0.0.1"
+schema_version = 1
+authors = ["kaypes"]
+description = "Autocomplete, realce de sintaxe e diagnósticos em português para a linguagem lae"
+repository = "https://github.com/kaypes/lae"
+
+[grammars.lae]
+repository = "https://github.com/kaypes/lae"
+rev = "main"
+path = "editors/gram/tree-sitter-lae"
+
+[language_servers.lae]
+name = "lae"
+languages = ["lae"]
