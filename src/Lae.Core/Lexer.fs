@@ -51,6 +51,7 @@ module Lexer =
         let scanner = TokenReader(Option.ofObj source |> Option.defaultValue "", 0)
         let output = ResizeArray<Token>()
         let mutable margins = [ 0 ]
+        let mutable braceMargins: int list = []
         let mutable delimiters = 0
         let mutable atMargin = true
         let mutable finished = false
@@ -111,6 +112,17 @@ module Lexer =
                         atMargin <- false
 
                     delimiters <- updateDepth delimiters kind
+
+                    match kind with
+                    | TokenKind.LBrace -> braceMargins <- margins.Head :: braceMargins
+                    | TokenKind.RBrace ->
+                        match braceMargins with
+                        | target :: rest ->
+                            braceMargins <- rest
+                            dedent target token.Span
+                        | [] -> ()
+                    | _ -> ()
+
                     output.Add token
 
         match error with
@@ -122,9 +134,11 @@ module Lexer =
             {
                 Comments: int
                 Delimiters: int
+                Braces: int
             }
 
-        member this.IsContinuing = this.Comments <> 0 || this.Delimiters <> 0
+        member this.IsContinuing =
+            this.Comments <> 0 || this.Delimiters <> 0 || this.Braces <> 0
 
     type ReplLine =
         {
@@ -132,16 +146,19 @@ module Lexer =
             FirstToken: Token option
             ContentColumn: int option
             OpensBlock: bool
+            OpensBrace: bool
         }
 
-    let initialReplLayout = { Comments = 0; Delimiters = 0 }
+    let initialReplLayout = { Comments = 0; Delimiters = 0; Braces = 0 }
 
     let scanReplLine layout line =
         let scanner = TokenReader(line, layout.Comments)
         let mutable delimiters = layout.Delimiters
+        let mutable braces = layout.Braces
         let mutable first = None
         let mutable column = None
         let mutable opensBlock = false
+        let mutable opensBrace = false
         let mutable doneLine = false
 
         while not doneLine do
@@ -154,13 +171,22 @@ module Lexer =
                     column <- Some(token.Span.StartCol - 1)
 
                 delimiters <- updateDepth delimiters token.Kind
+
+                match token.Kind with
+                | TokenKind.LBrace -> braces <- braces + 1
+                | TokenKind.RBrace -> braces <- max 0 (braces - 1)
+                | _ -> ()
+
                 opensBlock <- token.Kind = TokenKind.Colon && delimiters = 0
+                opensBrace <- token.Kind = TokenKind.LBrace && delimiters = 0
             | Error diagnostic ->
                 if column.IsNone then
                     column <- Some(diagnostic.Span.StartCol - 1)
 
                 delimiters <- 0
+                braces <- 0
                 opensBlock <- false
+                opensBrace <- false
                 doneLine <- true
 
         {
@@ -168,8 +194,10 @@ module Lexer =
                 {
                     Comments = scanner.CommentDepth
                     Delimiters = delimiters
+                    Braces = braces
                 }
             FirstToken = first
             ContentColumn = column
             OpensBlock = opensBlock
+            OpensBrace = opensBrace
         }

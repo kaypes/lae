@@ -51,6 +51,8 @@ module Tokens =
         | RParen
         | LBracket
         | RBracket
+        | LBrace
+        | RBrace
         | Comma
         | Colon
         | Newline
@@ -113,6 +115,8 @@ module Tokens =
                     ")", TokenKind.RParen
                     "[", TokenKind.LBracket
                     "]", TokenKind.RBracket
+                    "{", TokenKind.LBrace
+                    "}", TokenKind.RBrace
                     ",", TokenKind.Comma
                     ":", TokenKind.Colon
                 ]

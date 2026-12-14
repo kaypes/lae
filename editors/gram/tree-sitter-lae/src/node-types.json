@@ -396,5 +396,13 @@
   {
     "type": "verdadeiro",
     "named": false
+  },
+  {
+    "type": "{",
+    "named": false
+  },
+  {
+    "type": "}",
+    "named": false
   }
 ]

@@ -3,14 +3,15 @@
     "lineComment": "#",
     "blockComment": ["#[[", "]]"]
   },
-  "brackets": [["(", ")"], ["[", "]"]],
+  "brackets": [["(", ")"], ["[", "]"], ["{", "}"]],
   "autoClosingPairs": [
     { "open": "(", "close": ")" },
     { "open": "[", "close": "]" },
+    { "open": "{", "close": "}" },
     { "open": "\"", "close": "\"", "notIn": ["string", "comment"] }
   ],
   "indentationRules": {
-    "increaseIndentPattern": "^\\s*(?:func|registro|se|senao|enquanto|para)\\b.*:\\s*(?:#.*)?$",
+    "increaseIndentPattern": "^\\s*(?:func|registro|se|senao|enquanto|para)\\b.*(?::|\\{)\\s*(?:#.*)?$",
     "decreaseIndentPattern": "(?!)"
   }
 }

@@ -405,6 +405,54 @@ let parserTests =
                          | _ -> false))
                     "Deve conter SContinue"
 
+            testCase "Optional brace blocks work alongside colon blocks for all constructs"
+            <| fun () ->
+                let src =
+                    "registro No {\n"
+                    + "    valor: Num\n"
+                    + "    prox: No\n"
+                    + "}\n"
+                    + "registro Ponto { x: Num }\n"
+                    + "func soma(a, b) {\n"
+                    + "    se a > 0 {\n"
+                    + "        retorna a + b\n"
+                    + "    } senao se b > 0:\n"
+                    + "        retorna b\n"
+                    + "    senao {\n"
+                    + "        retorna 0\n"
+                    + "    }\n"
+                    + "}\n"
+                    + "func dobro(x) { retorna x * 2 }\n"
+                    + "func vazia() {}\n"
+                    + "enquanto falso {\n"
+                    + "    pare\n"
+                    + "}\n"
+                    + "para i em 0..2 {\n"
+                    + "    se i == 1:\n"
+                    + "        continue\n"
+                    + "    imprima(i)\n"
+                    + "}\n"
+
+                let prog = parseOk src
+
+                match prog.Statements with
+                | [ SStructDecl("No", [ { Name = "valor" }; { Name = "prox" } ], _)
+                    SStructDecl("Ponto", [ { Name = "x" } ], _)
+                    SFuncDecl("soma", _, None, [ SIf([ _; _ ], Some _, _) ], _)
+                    SFuncDecl("dobro", _, None, [ SReturn(Some _, None, _) ], _)
+                    SFuncDecl("vazia", [], None, [], _)
+                    SWhile(_, [ SBreak(None, _) ], _)
+                    SForRange("i", _, _, None, [ SIf _; SExpr _ ], _) ] -> ()
+                | other -> failtestf "AST inesperada para blocos com chaves: %A" other
+
+            testCase "Unclosed brace reports LAE2003 UnclosedDelimiter"
+            <| fun () ->
+                match Parser.parse "se verdadeiro {\n    imprima(1)\n" with
+                | Ok prog -> failtestf "Esperava erro LAE2003 para chave não fechada, mas obteve AST: %A" prog
+                | Error diag ->
+                    Expect.equal diag.Code DiagnosticCodes.UnclosedDelimiter "Código deve ser LAE2003"
+                    Expect.stringContains diag.Message "'}'" "Mensagem deve indicar '}'"
+
             testProperty "Parser.parse never throws unhandled CLR exceptions on arbitrary input"
             <| fun (s: string) ->
                 match Parser.parse s with

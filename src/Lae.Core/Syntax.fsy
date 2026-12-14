@@ -41,7 +41,7 @@ let parse_error_rich =
 %token FUNC REGISTRO SE SENAO ENQUANTO PARA EM PASSO RETORNA CONST PARE CONTINUE E OU NEGA
 %token PLUS MINUS STAR SLASH SLASHSLASH PERCENT DOTDOT ARROW AMP EQ EQEQ BANGEQ LT LTEQ GT GTEQ
 %token PLUSEQ MINUSEQ STAREQ SLASHEQ SLASHSLASHEQ PERCENTEQ
-%token LPAREN RPAREN LBRACKET RBRACKET COMMA COLON NEWLINE INDENT DEDENT EOF PREFIX
+%token LPAREN RPAREN LBRACKET RBRACKET LBRACE RBRACE COMMA COLON NEWLINE INDENT DEDENT EOF PREFIX
 
 %left OU
 %left E
@@ -62,32 +62,64 @@ statements:
     | { [] }
     | statements statement { $2 :: $1 }
 
-block:
-    | NEWLINE INDENT statements DEDENT { List.rev $3 }
+optNewline:
+    | { () }
+    | NEWLINE { () }
+
+suite:
+    | COLON NEWLINE INDENT statements DEDENT { List.rev $4, input parseState 1 }
+    | LBRACE braceContent RBRACE optNewline { $2, input parseState 1 }
+
+braceContent:
+    | NEWLINE INDENT braceLines DEDENT { $3 }
+    | NEWLINE braceLines { $2 }
+    | braceLines { $1 }
+
+braceLines:
+    | statements { List.rev $1 }
+    | statements simpleStatement { List.rev ($2 :: $1) }
+
+recordSuite:
+    | COLON NEWLINE INDENT fields DEDENT { List.rev $4 }
+    | LBRACE fieldContent RBRACE optNewline { $2 }
+
+fieldContent:
+    | NEWLINE INDENT braceFields DEDENT { $3 }
+    | NEWLINE braceFields { $2 }
+    | braceFields { $1 }
+
+braceFields:
+    | fields { List.rev $1 }
+    | fieldItem { [$1] }
+    | fields fieldItem { List.rev ($2 :: $1) }
 
 statement:
-    | expression NEWLINE { SExpr ($1, location parseState) }
-    | expression assignment expression NEWLINE { SAssign ($1, None, $2, $3, location parseState) }
-    | IDENT COLON annotation EQ expression NEWLINE {
+    | simpleStatement NEWLINE { $1 }
+    | SE expression suite alternatives {
+        let body, opener = $3
+        let branches, otherwise = $4
+        let header = SourceSpan.combine (input parseState 1) opener
+        SIf (($2, body, header) :: branches, otherwise, location parseState)
+    }
+    | ENQUANTO expression suite { SWhile ($2, fst $3, location parseState) }
+    | PARA IDENT EM expression step suite { loop parseState $2 $4 $5 (fst $6) }
+    | FUNC IDENT LPAREN parameters RPAREN resultType suite {
+        SFuncDecl ($2, $4, $6, fst $7, location parseState)
+    }
+    | REGISTRO IDENT recordSuite {
+        SStructDecl ($2, $3, location parseState)
+    }
+
+simpleStatement:
+    | expression { SExpr ($1, location parseState) }
+    | expression assignment expression { SAssign ($1, None, $2, $3, location parseState) }
+    | IDENT COLON annotation EQ expression {
         SAssign (EVar ($1, input parseState 1), Some $3, AssignOp.Assign, $5, location parseState)
     }
-    | CONST IDENT typeHint EQ expression NEWLINE { SConst ($2, $3, $5, location parseState) }
-    | RETORNA result guard NEWLINE { SReturn ($2, $3, location parseState) }
-    | PARE guard NEWLINE { SBreak ($2, location parseState) }
-    | CONTINUE guard NEWLINE { SContinue ($2, location parseState) }
-    | SE expression COLON block alternatives {
-        let branches, otherwise = $5
-        let header = SourceSpan.combine (input parseState 1) (input parseState 3)
-        SIf (($2, $4, header) :: branches, otherwise, location parseState)
-    }
-    | ENQUANTO expression COLON block { SWhile ($2, $4, location parseState) }
-    | PARA IDENT EM expression step COLON block { loop parseState $2 $4 $5 $7 }
-    | FUNC IDENT LPAREN parameters RPAREN resultType COLON block {
-        SFuncDecl ($2, $4, $6, $8, location parseState)
-    }
-    | REGISTRO IDENT COLON NEWLINE INDENT fields DEDENT {
-        SStructDecl ($2, List.rev $6, location parseState)
-    }
+    | CONST IDENT typeHint EQ expression { SConst ($2, $3, $5, location parseState) }
+    | RETORNA result guard { SReturn ($2, $3, location parseState) }
+    | PARE guard { SBreak ($2, location parseState) }
+    | CONTINUE guard { SContinue ($2, location parseState) }
 
 assignment:
     | EQ { AssignOp.Assign }
@@ -112,11 +144,12 @@ step:
 
 alternatives:
     | { [], None }
-    | SENAO COLON block { [], Some $3 }
-    | SENAO SE expression COLON block alternatives {
-        let branches, otherwise = $6
-        let header = SourceSpan.combine (input parseState 1) (input parseState 4)
-        ($3, $5, header) :: branches, otherwise
+    | SENAO suite { [], Some (fst $2) }
+    | SENAO SE expression suite alternatives {
+        let body, opener = $4
+        let branches, otherwise = $5
+        let header = SourceSpan.combine (input parseState 1) opener
+        ($3, body, header) :: branches, otherwise
     }
 
 typeHint:
@@ -147,7 +180,10 @@ fields:
     | fields field { $2 :: $1 }
 
 field:
-    | IDENT typeHint defaultValue NEWLINE {
+    | fieldItem NEWLINE { $1 }
+
+fieldItem:
+    | IDENT typeHint defaultValue {
         { Name = $1; TypeAnnotation = $2; DefaultValue = $3; Span = location parseState }
     }
 
