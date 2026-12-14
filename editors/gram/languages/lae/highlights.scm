@@ -26,6 +26,15 @@
   "->"
 ] @operator
 
+[
+  "("
+  ")"
+  "["
+  "]"
+  "{"
+  "}"
+] @punctuation.bracket
+
 (punctuation) @punctuation.delimiter
 
 (function_declaration

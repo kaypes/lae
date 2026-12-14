@@ -11,7 +11,7 @@
     { "open": "\"", "close": "\"", "notIn": ["string", "comment"] }
   ],
   "indentationRules": {
-    "increaseIndentPattern": "^\\s*(?:func|registro|se|senao|enquanto|para)\\b.*(?::|\\{)\\s*(?:#.*)?$",
-    "decreaseIndentPattern": "(?!)"
+    "increaseIndentPattern": "^\\s*(?:func|registro|se|senao|enquanto|para)\\b.*(?::|\\{)\\s*(?:#.*)?$|\\{\\s*(?:#.*)?$",
+    "decreaseIndentPattern": "^\\s*\\}"
   }
 }
