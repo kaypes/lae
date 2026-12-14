@@ -61,6 +61,73 @@ module Lexer =
         | RawToken.Newline sp -> Ok { Kind = TokenKind.Newline; Span = sp }
         | RawToken.Eof sp -> Ok { Kind = TokenKind.Eof; Span = sp }
 
+    let private updateBracketDepth depth kind =
+        match kind with
+        | TokenKind.LParen
+        | TokenKind.LBracket -> depth + 1
+        | TokenKind.RParen
+        | TokenKind.RBracket -> max 0 (depth - 1)
+        | _ -> depth
+
+    type ReplLayout =
+        private
+            { BracketDepth: int
+              CommentDepth: int }
+        member this.IsContinuing = this.BracketDepth > 0 || this.CommentDepth > 0
+
+    type ReplLine =
+        { Layout: ReplLayout
+          FirstKind: TokenKind option
+          Indentation: int option
+          OpensBlock: bool }
+
+    let initialReplLayout = { BracketDepth = 0; CommentDepth = 0 }
+
+    /// Scans one input line using the same lexical rules as file execution.
+    let scanReplLine (layout: ReplLayout) (line: string) : ReplLine =
+        let lexbuf = LexBuffer<char>.FromString line
+        lexbuf.EndPos <- Position.FirstLine ""
+        let mutable bracketDepth = layout.BracketDepth
+        let mutable commentDepth = 0
+        let mutable firstKind = None
+        let mutable indentation = None
+        let mutable opensBlock = false
+        let onUnclosedComment depth = commentDepth <- depth
+        let tokenize () = RawLexer.tokenize onUnclosedComment lexbuf
+        let mutable raw =
+            if layout.CommentDepth > 0 then
+                RawLexer.blockComment onUnclosedComment layout.CommentDepth SourceSpan.zero lexbuf
+            else
+                tokenize ()
+
+        let mutable scanning = true
+        while scanning do
+            match mapRawToken raw with
+            | Ok { Kind = TokenKind.Eof }
+            | Ok { Kind = TokenKind.Newline } ->
+                scanning <- false
+            | Ok tok ->
+                if indentation.IsNone then
+                    indentation <- Some (tok.Span.StartCol - 1)
+                    firstKind <- Some tok.Kind
+
+                bracketDepth <- updateBracketDepth bracketDepth tok.Kind
+                opensBlock <- tok.Kind = TokenKind.Colon && bracketDepth = 0
+                raw <- tokenize ()
+            | Error diag ->
+                if commentDepth = 0 then
+                    if indentation.IsNone then
+                        indentation <- Some (diag.Span.StartCol - 1)
+                    opensBlock <- false
+                    bracketDepth <- 0
+
+                scanning <- false
+
+        { Layout = { BracketDepth = bracketDepth; CommentDepth = commentDepth }
+          FirstKind = firstKind
+          Indentation = indentation
+          OpensBlock = opensBlock }
+
     /// Tokenizes lae source fail-fast (D-15) with Python-style offside-rule indentation,
     /// bracket-depth newline suppression, blank/comment line skipping, and EOF dedents.
     let tokenize (source: string) : Result<Token list, Diagnostic> =
@@ -100,7 +167,7 @@ module Lexer =
                         )
 
         while not doneLexing && firstError.IsNone do
-            let raw = RawLexer.tokenize lexbuf
+            let raw = RawLexer.tokenize ignore lexbuf
             match mapRawToken raw with
             | Error diag ->
                 firstError <- Some diag
@@ -134,15 +201,7 @@ module Lexer =
                         atLineStart <- false
 
                     if firstError.IsNone then
-                        match tok.Kind with
-                        | TokenKind.LParen
-                        | TokenKind.LBracket ->
-                            bracketDepth <- bracketDepth + 1
-                        | TokenKind.RParen
-                        | TokenKind.RBracket ->
-                            bracketDepth <- max 0 (bracketDepth - 1)
-                        | _ -> ()
-
+                        bracketDepth <- updateBracketDepth bracketDepth tok.Kind
                         acc.Add(tok)
                         lastWasContent <- true
 

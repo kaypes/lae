@@ -54,8 +54,8 @@ let identStart = '_' | '\Lu' | '\Ll' | '\Lt' | '\Lm' | '\Lo' | '\Nl'
 let identCont = identStart | '\Nd'
 let newline = "\r\n" | '\n' | '\r'
 
-rule tokenize = parse
-| ' '+                 { tokenize lexbuf }
+rule tokenize onUnclosedComment = parse
+| ' '+                 { tokenize onUnclosedComment lexbuf }
 | '\t'                 {
     let sp = spanOf lexbuf
     RawToken.LexError (
@@ -66,7 +66,7 @@ rule tokenize = parse
             (Some "Substitua tabulações por espaços consistentes (por exemplo, 4 espaços por nível).")
     )
 }
-| "#[["                { blockComment 1 (spanOf lexbuf) lexbuf }
+| "#[["                { blockComment onUnclosedComment 1 (spanOf lexbuf) lexbuf }
 | '#'                  { lineComment lexbuf }
 | newline              { let sp = spanOf lexbuf in advanceLine lexbuf; RawToken.Newline sp }
 | '"'                  { stringLiteral (StringBuilder()) (spanOf lexbuf) lexbuf }
@@ -119,16 +119,17 @@ and lineComment = parse
 | newline              { let sp = spanOf lexbuf in advanceLine lexbuf; RawToken.Newline sp }
 | eof                  { RawToken.Eof (spanOf lexbuf) }
 
-and blockComment depth startSpan = parse
-| "#[["                { blockComment (depth + 1) startSpan lexbuf }
+and blockComment onUnclosedComment depth startSpan = parse
+| "#[["                { blockComment onUnclosedComment (depth + 1) startSpan lexbuf }
 | "]]"                 {
     if depth <= 1 then
-        tokenize lexbuf
+        tokenize onUnclosedComment lexbuf
     else
-        blockComment (depth - 1) startSpan lexbuf
+        blockComment onUnclosedComment (depth - 1) startSpan lexbuf
 }
-| newline              { advanceLine lexbuf; blockComment depth startSpan lexbuf }
+| newline              { advanceLine lexbuf; blockComment onUnclosedComment depth startSpan lexbuf }
 | eof                  {
+    onUnclosedComment depth
     RawToken.LexError (
         Diagnostic.lexical
             DiagnosticCodes.UnclosedBlockComment
@@ -137,7 +138,7 @@ and blockComment depth startSpan = parse
             (Some "Feche cada '#[[' correspondente com ']]'.")
     )
 }
-| _                    { blockComment depth startSpan lexbuf }
+| _                    { blockComment onUnclosedComment depth startSpan lexbuf }
 
 and stringLiteral buf startSpan = parse
 | '"'                  {
