@@ -98,6 +98,7 @@ if [ "$SKIP_LSP" -eq 0 ]; then
         rm -rf "$INSTALL_DIR/lsp"
         mv "$TMP_LSP" "$INSTALL_DIR/lsp"
 
+        rm -f "$BIN_DIR/lae-lsp"
         cat > "$BIN_DIR/lae-lsp" <<EOF
 #!/usr/bin/env sh
 set -eu
