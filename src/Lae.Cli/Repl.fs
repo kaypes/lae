@@ -17,7 +17,7 @@ let private controls =
   :limpar  Reinicia a sessão
   :sair    Encerra a sessão (ou Ctrl+C)
 
-Enter continua após ':' ou dentro de um delimitador aberto.
+Enter continua após ':', '{' ou dentro de um delimitador aberto.
 Shift+Enter adiciona uma linha. Enter avalia o trecho completo.
 Com entrada redirecionada, uma linha vazia, o retorno à margem ou o fim da entrada conclui o bloco."""
 
@@ -118,7 +118,7 @@ type private MultilineInput() =
         then
             let previous, status = analyze (text.Substring(0, caret - 1))
             let baseIndent = previous.Length - previous.TrimStart(' ').Length
-            let indent = baseIndent + if status.OpensBlock then 4 else 0
+            let indent = baseIndent + if status.OpensBlock || status.OpensBrace then 4 else 0
             Task.FromResult(struct (text.Insert(caret, String(' ', indent)), caret + indent))
         else
             Task.FromResult(struct (text, caret))

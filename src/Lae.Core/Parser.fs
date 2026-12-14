@@ -54,6 +54,8 @@ module Parser =
         | TokenKind.RParen -> Syntax.RPAREN
         | TokenKind.LBracket -> Syntax.LBRACKET
         | TokenKind.RBracket -> Syntax.RBRACKET
+        | TokenKind.LBrace -> Syntax.LBRACE
+        | TokenKind.RBrace -> Syntax.RBRACE
         | TokenKind.Comma -> Syntax.COMMA
         | TokenKind.Colon -> Syntax.COLON
         | TokenKind.Newline -> Syntax.NEWLINE
@@ -109,12 +111,15 @@ module Parser =
             elif
                 List.contains Syntax.TOKEN_RPAREN shifts
                 || List.contains Syntax.TOKEN_RBRACKET shifts
+                || List.contains Syntax.TOKEN_RBRACE shifts
             then
                 let delimiter =
                     if List.contains Syntax.TOKEN_RPAREN shifts then
                         ')'
-                    else
+                    elif List.contains Syntax.TOKEN_RBRACKET shifts then
                         ']'
+                    else
+                        '}'
 
                 diagnostic
                     DiagnosticCodes.UnclosedDelimiter

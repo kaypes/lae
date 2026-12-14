@@ -121,6 +121,29 @@ let cliRepl =
                 Expect.equal (code, output) (0, lines [ "7"; "" ]) "A sessão continua após o limite"
                 Expect.stringContains errors "LAE3008" "Diagnóstico do limite"
 
+            testCase "Aceita blocos com chaves e mistura chaves com dois pontos no REPL"
+            <| fun _ ->
+                let code, output, errors =
+                    CliProcess.run
+                        [ "--repl" ]
+                        (lines
+                            [
+                                "registro Caixa {"
+                                "    valor: Num"
+                                "}"
+                                "func avaliar(c) {"
+                                "    se c->valor > 0 {"
+                                "        retorna c->valor * 2"
+                                "    } senao {"
+                                "        retorna 0"
+                                "    }"
+                                "}"
+                                "imprima(avaliar(Caixa(5)))"
+                                "imprima(avaliar(Caixa(0)))"
+                            ])
+
+                Expect.equal (code, output, errors) (0, lines [ "10"; "0"; "" ], "") "Blocos com chaves executam no REPL"
+
             testCase "Rejeita opções incompatíveis com REPL"
             <| fun _ ->
                 for args in

@@ -145,7 +145,7 @@ module.exports = grammar({
         "&",
       ),
 
-    punctuation: (_) => choice("(", ")", "[", "]", ",", ":"),
+    punctuation: (_) => choice("(", ")", "[", "]", "{", "}", ",", ":"),
 
     line_comment: (_) => token(prec(-1, /#[^\r\n]*/)),
 
