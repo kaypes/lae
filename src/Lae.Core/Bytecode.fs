@@ -328,9 +328,70 @@ module internal Bytecode =
                 | Some target -> emit (LoopTransfer(target.ContinueAt, None))
                 | None -> emit (InvalidJump "continue"))
 
-    let compile program =
+    let rec private exprCallsMain =
+        function
+        | ECall(EVar("main", _), _, _) -> true
+        | ECall(callee, args, _) ->
+            exprCallsMain callee
+            || args
+               |> List.exists (function
+                   | Positional value
+                   | Named(_, value, _) -> exprCallsMain value)
+        | EUnary(_, inner, _) -> exprCallsMain inner
+        | EBinOp(_, left, right, _)
+        | ERange(left, right, _)
+        | EIndex(left, right, _) -> exprCallsMain left || exprCallsMain right
+        | EFieldAccess(target, _, _) -> exprCallsMain target
+        | EVectorLiteral(elements, _) -> List.exists exprCallsMain elements
+        | ENum _
+        | EBool _
+        | EString _
+        | ENull _
+        | EVar _ -> false
+
+    let rec private stmtCallsMain =
+        function
+        | SFuncDecl _
+        | SStructDecl _ -> false
+        | SAssign(target, _, _, value, _) -> exprCallsMain target || exprCallsMain value
+        | SConst(_, _, value, _)
+        | SExpr(value, _) -> exprCallsMain value
+        | SIf(branches, elseBranch, _) ->
+            (branches |> List.exists (fun (cond, body, _) -> exprCallsMain cond || List.exists stmtCallsMain body))
+            || (elseBranch |> Option.exists (List.exists stmtCallsMain))
+        | SWhile(cond, body, _) -> exprCallsMain cond || List.exists stmtCallsMain body
+        | SForRange(_, startExpr, endExpr, stepExpr, body, _) ->
+            exprCallsMain startExpr
+            || exprCallsMain endExpr
+            || Option.exists exprCallsMain stepExpr
+            || List.exists stmtCallsMain body
+        | SForEach(_, iterable, body, _) -> exprCallsMain iterable || List.exists stmtCallsMain body
+        | SReturn(value, guard, _) -> Option.exists exprCallsMain value || Option.exists exprCallsMain guard
+        | SBreak(guard, _)
+        | SContinue(guard, _) -> Option.exists exprCallsMain guard
+
+    let private autoMainSpan (stmts: Stmt list) =
+        let mainDecl =
+            stmts
+            |> List.tryFindBack (function
+                | SFuncDecl("main", _, _, _, _) -> true
+                | _ -> false)
+
+        match mainDecl with
+        | Some(SFuncDecl(_, [], _, _, span)) when not (List.exists stmtCallsMain stmts) -> Some span
+        | _ -> None
+
+    let compile autoMain program =
         let emitter = Emitter()
         statements emitter None program.Statements
+
+        if autoMain then
+            match autoMainSpan program.Statements with
+            | Some span ->
+                emitter.Emit span (Invoke("main", []))
+                emitter.Emit span Drop
+                emitter.Emit span Boundary
+            | None -> ()
 
         let finish =
             program.Statements
