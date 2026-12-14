@@ -1,0 +1,10 @@
+{
+  "name": "tree-sitter-lae",
+  "version": "0.1.0",
+  "description": "Gramática Tree-sitter para a linguagem lae",
+  "license": "MIT",
+  "main": "grammar.js",
+  "scripts": {
+    "generate": "tree-sitter generate"
+  }
+}
