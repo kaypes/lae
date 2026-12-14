@@ -31,6 +31,12 @@ let cliRepl =
                             "    escolha(2),"; "    escolha(3)"; "]"; "imprima(a)"; "imprima(\":sair\")"])
             Expect.equal (code, output, errors) (0, lines ["[10, 20, 30]"; ":sair"; ""], "") "Dedent, comentários e texto literal continuam pelo mesmo pipe"
 
+        testCase "Reconhece se seguido de colchete e mantém o senao no mesmo bloco" <| fun _ ->
+            let code, output, errors =
+                CliProcess.run [] (lines ["se[falso][0]:"; "    imprima(1)"; "senao:";
+                                          "    imprima(2)"; "imprima(3)"])
+            Expect.equal (code, output, errors) (0, lines ["2"; "3"; ""], "") "O REPL usa os mesmos tokens da linguagem"
+
         testCase "Finaliza condicional em linha vazia ou EOF" <| fun _ ->
             for ending in [""; Environment.NewLine + Environment.NewLine] do
                 let code, output, errors =
