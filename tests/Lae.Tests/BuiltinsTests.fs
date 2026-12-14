@@ -272,4 +272,89 @@ let builtinsTests =
                 expectError
                     DiagnosticCodes.TypeError
                     (evalSome "Num" [ named "x" (VString "1") ] store BuiltinContext.empty)
+
+            testCase "aleatorio gera inteiros, floats, mistura e valida argumentos"
+            <| fun () ->
+                let store = CellStore()
+
+                let readNumbers args =
+                    match evalSome "aleatorio" args store BuiltinContext.empty with
+                    | Ok o ->
+                        match o.Value with
+                        | VVectorRef id ->
+                            match store.TryGetVector id with
+                            | Some vec ->
+                                [
+                                    for cellId in vec.Elements do
+                                        match store.TryGet cellId with
+                                        | Some cell ->
+                                            match cell.Value with
+                                            | VNum n -> yield n
+                                            | other -> failtestf "Esperava Num no vetor, recebeu %A" other
+                                        | None -> failtest "Célula do vetor ausente"
+                                ]
+                            | None -> failtest "Vetor ausente no CellStore"
+                        | other -> failtestf "Esperava Vetor, recebeu %A" other
+                    | Error d -> failtestf "Erro inesperado em aleatorio: %A" d
+
+                let ints = readNumbers [ pos (VNum 30.0); pos (VNum -5.0); pos (VNum 5.0); pos (VString "I") ]
+                Expect.equal ints.Length 30 "Deve gerar 30 inteiros"
+
+                for n in ints do
+                    Expect.equal (System.Math.Truncate n) n "Modo I deve gerar apenas inteiros"
+                    Expect.isGreaterThanOrEqual n -5.0 "Deve respeitar limite mínimo"
+                    Expect.isLessThanOrEqual n 5.0 "Deve respeitar limite máximo"
+
+                let floats = readNumbers [ pos (VNum 30.0); pos (VNum 0.0); pos (VNum 10.0); pos (VString "F") ]
+                Expect.equal floats.Length 30 "Deve gerar 30 floats"
+
+                for n in floats do
+                    Expect.isGreaterThanOrEqual n 0.0 "Float >= min"
+                    Expect.isLessThanOrEqual n 10.0 "Float <= max"
+
+                Expect.isTrue
+                    (floats |> List.exists (fun n -> System.Math.Truncate n <> n))
+                    "Modo F deve gerar valores fracionários"
+
+                let mixed = readNumbers [ pos (VNum 64.0); pos (VNum 0.0); pos (VNum 100.0) ]
+                Expect.equal mixed.Length 64 "Deve gerar 64 números no modo misto"
+
+                for n in mixed do
+                    Expect.isGreaterThanOrEqual n 0.0 "Misto >= min"
+                    Expect.isLessThanOrEqual n 100.0 "Misto <= max"
+
+                Expect.isTrue
+                    (mixed |> List.exists (fun n -> System.Math.Truncate n = n))
+                    "Modo misto deve incluir inteiros"
+
+                Expect.isTrue
+                    (mixed |> List.exists (fun n -> System.Math.Truncate n <> n))
+                    "Modo misto deve incluir floats"
+
+                let empty = readNumbers [ pos (VNum 0.0); pos (VNum 1.0); pos (VNum 10.0); pos (VString "I") ]
+                Expect.isEmpty empty "Quantidade zero retorna vetor vazio"
+
+                expectError
+                    DiagnosticCodes.IntegerRequired
+                    (evalSome "aleatorio" [ pos (VNum -1.0); pos (VNum 0.0); pos (VNum 10.0) ] store BuiltinContext.empty)
+
+                expectError
+                    DiagnosticCodes.IntegerRequired
+                    (evalSome "aleatorio" [ pos (VNum 2.5); pos (VNum 0.0); pos (VNum 10.0) ] store BuiltinContext.empty)
+
+                expectError
+                    DiagnosticCodes.TypeError
+                    (evalSome "aleatorio" [ pos (VNum 5.0); pos (VNum 10.0); pos (VNum 1.0) ] store BuiltinContext.empty)
+
+                expectError
+                    DiagnosticCodes.TypeError
+                    (evalSome "aleatorio" [ pos (VNum 5.0); pos (VNum 1.0); pos (VNum 10.0); pos (VString "X") ] store BuiltinContext.empty)
+
+                expectError
+                    DiagnosticCodes.IntegerRequired
+                    (evalSome "aleatorio" [ pos (VNum 5.0); pos (VNum 1.2); pos (VNum 1.8); pos (VString "I") ] store BuiltinContext.empty)
+
+                expectError
+                    DiagnosticCodes.TypeError
+                    (evalSome "aleatorio" [ pos (VNum 5.0); pos (VNum 1.0) ] store BuiltinContext.empty)
         ]

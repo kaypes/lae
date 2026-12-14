@@ -115,7 +115,7 @@ test('completa linguagem e declarações em documentos ainda incompletos', { tim
     const general = await complete(8, 10);
     for (const name of [
         'se', 'senao', 'enquanto', 'nulo', 'Bool', 'Num', 'imprima', 'afirme', 'tamanho',
-        'adicionar', 'inserir', 'remover', 'LIMITE', 'soma', 'Nó', 'parcela', 'contador', 'índice'
+        'adicionar', 'inserir', 'remover', 'aleatorio', 'LIMITE', 'soma', 'Nó', 'parcela', 'contador', 'índice'
     ]) {
         assert.ok(general.has(name), `Sugestão esperada: ${name}`);
     }

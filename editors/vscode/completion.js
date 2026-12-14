@@ -4,7 +4,7 @@ const identifier = "[_\\p{L}\\p{Nl}][_\\p{L}\\p{Nl}\\p{Nd}]*";
 const reserved = "func registro se senao enquanto para em passo retorna const pare continue e ou nega".split(" ");
 const literals = ["verdadeiro", "falso", "nulo"];
 const types = ["Num", "Bool", "String"];
-const builtins = ["imprima", "afirme", "tamanho", "adicionar", "inserir", "remover"];
+const builtins = ["imprima", "afirme", "tamanho", "adicionar", "inserir", "remover", "aleatorio"];
 const beforeCursor = new RegExp(`${identifier}$`, "u");
 const declaration = new RegExp(`^( *)(?:(func|registro|const|para) +)?(${identifier})(.*)$`, "u");
 const simpleAssignment = new RegExp(`^(?:\\s*:\\s*\\**${identifier})?\\s*=(?!=)`, "u");

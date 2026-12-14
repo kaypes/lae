@@ -47,4 +47,4 @@
   (#any-of? @type.builtin "Num" "Bool" "String"))
 
 ((identifier) @function.builtin
-  (#any-of? @function.builtin "imprima" "afirme" "tamanho" "adicionar" "inserir" "remover"))
+  (#any-of? @function.builtin "imprima" "afirme" "tamanho" "adicionar" "inserir" "remover" "aleatorio"))
