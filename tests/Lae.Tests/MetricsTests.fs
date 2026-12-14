@@ -38,7 +38,7 @@ let metricsTests =
                 "tracer slice: end-to-end DSA vs Interpreter metrics across inserir, remover, em, deref, struct field, and user func"
             <| fun () ->
                 let source =
-                    """estrutura No:
+                    """registro No:
     v: Num = 0
 
 func dobra(x):
@@ -220,7 +220,7 @@ para y em vazio:
                 "pointer dereferences (*, **, write paths, -> read & write) increment PointerDereferences; failed *nulo does not"
             <| fun () ->
                 let source =
-                    """estrutura No:
+                    """registro No:
     val: Num = 0
     prox: *No = nulo
 

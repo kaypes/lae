@@ -140,7 +140,7 @@ module internal Bytecode =
             List.iter evaluate elements
             emit (Vector elements.Length)
         | ERange _ -> emit (Unsupported "Intervalos só podem ser usados no cabeçalho de 'para'.")
-        | ECall _ -> emit (Unsupported "A chamada precisa do nome de uma função ou estrutura.")
+        | ECall _ -> emit (Unsupported "A chamada precisa do nome de uma função ou registro.")
 
     and private address (emitter: Emitter) invalidSpan expr =
         let emit = emitter.Emit(Expr.span expr)

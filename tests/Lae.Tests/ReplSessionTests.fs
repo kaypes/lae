@@ -30,7 +30,7 @@ let replSessionTests =
                 Expect.isFalse r1.HasValue "assignment should not capture expression value"
 
                 let _ = expectOk "func dobro" (repl.Evaluate("func dobro(n):\n    retorna n * 2\n"))
-                let _ = expectOk "estrutura No" (repl.Evaluate("estrutura No:\n    val\n"))
+                let _ = expectOk "registro No" (repl.Evaluate("registro No:\n    val\n"))
                 let _ = expectOk "v = [1, 2]" (repl.Evaluate("v = [1, 2]\n"))
                 let _ = expectOk "no = No(dobro(x))" (repl.Evaluate("no = No(dobro(x))\n"))
                 let _ = expectOk "adicionar(v, no->val)" (repl.Evaluate("adicionar(v, no->val)\n"))

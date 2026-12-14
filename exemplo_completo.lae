@@ -2,11 +2,11 @@
  EXEMPLO COMPLETO DA LINGUAGEM — rascunho consolidado
  Livro interativo de estruturas de dados e algoritmos (DSA).
 
- Sintaxe: func, estrutura, construtores diretos, blocos por indentação.
+ Sintaxe: func, registro, construtores diretos, blocos por indentação.
  Tipagem dinâmica; anotações opcionais apenas informativas.
  Nomes de tipos em PascalCase: Num, Bool, String, No, NoArvore.
  Não impõem restrições de tipo em execução, como no Python.
- Campos de estruturas acessíveis exclusivamente por ->.
+ Campos de registros acessíveis exclusivamente por ->.
  Ponteiros simulados: &, *, ** e nulo.
  Comentários: # para linha; blocos com delimitadores como este.
  Divisão real: /; divisão inteira: //.
@@ -24,19 +24,19 @@
 ]]
 
 # ------------------------------------------------------------
-# 1. Estruturas, tipos e valores padrão
+# 1. Registros, tipos e valores padrão
 # ------------------------------------------------------------
 
-estrutura No:
+registro No:
     valor: Num
     prox: No
 
-estrutura NoArvore:
+registro NoArvore:
     valor: Num
     esquerda: NoArvore
     direita: NoArvore
 
-# A chamada No(10) cria uma estrutura e retorna um ponteiro.
+# A chamada No(10) cria um registro e retorna um ponteiro.
 # Campos omitidos recebem nulo, sem exigir valor padrão explícito.
 # Anotações recursivas como prox: No são informativas.
 # Campos usam exclusivamente ->; não há construção por valor.
@@ -562,8 +562,8 @@ demonstrar_arvore()
    Substituir v[i] altera o valor da mesma célula.
  - Em chamadas, argumentos são passados por valor. Ponteiros e
    referências a vetores são copiados, não os objetos referenciados.
- - Estrutura(...) cria uma instância e retorna um ponteiro.
-   Não há operador de alocação explícita: estruturas usam
+ - Registro(...) cria uma instância e retorna um ponteiro.
+   Não há operador de alocação explícita: registros usam
    construtores diretos e vetores usam literais com colchetes.
    Argumentos posicionais seguem a ordem de declaração dos campos.
    Campos omitidos recebem nulo, salvo valor padrão explícito.

@@ -95,7 +95,7 @@ module Memory =
         | VString _ -> "String"
         | VNull -> "nulo"
         | VCellPtr _ -> "Ponteiro"
-        | VStructPtr _ -> "Estrutura"
+        | VStructPtr _ -> "Registro"
         | VVectorRef _ -> "Vetor"
 
     let formatValue =
@@ -106,7 +106,7 @@ module Memory =
         | VString x -> x
         | VNull -> "nulo"
         | VCellPtr(CellId id) -> $"&celula#{id}"
-        | VStructPtr(StructId id) -> $"@estrutura#{id}"
+        | VStructPtr(StructId id) -> $"@registro#{id}"
         | VVectorRef(VectorId id) -> $"@vetor#{id}"
 
     let valuesEqual (left: Value) (right: Value) = left = right
@@ -374,7 +374,7 @@ module Memory =
 
                     problem
                         DiagnosticCodes.UndefinedField
-                        $"A estrutura '{instance.TypeName}' não tem o campo '{field}'."
+                        $"O registro '{instance.TypeName}' não tem o campo '{field}'."
                         $"Campos disponíveis: {fields}."
                         span
 

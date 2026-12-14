@@ -47,7 +47,7 @@ let structPointerTests =
             testCase "Tracer: struct constructors, ->, &, */**/***, lvalue/compound assignment, and identity equality"
             <| fun () ->
                 let src =
-                    "estrutura No:\n"
+                    "registro No:\n"
                     + "    valor: Num\n"
                     + "    prox: *No\n"
                     + "\n"
@@ -79,7 +79,7 @@ let structPointerTests =
 
                 let s = runOk src
                 Expect.equal (getGlobalVar s "v_a_prox_eh_nulo") (VBool true) "Campo omitido sem default deve ser nulo"
-                Expect.equal (getGlobalVar s "mesmo_no") (VBool true) "Identidade de ponteiro de estrutura (b == b)"
+                Expect.equal (getGlobalVar s "mesmo_no") (VBool true) "Identidade de ponteiro de registro (b == b)"
 
                 Expect.equal
                     (getGlobalVar s "nos_distintos")
@@ -125,7 +125,7 @@ let structPointerTests =
             testCase "MEM-02: demonstrar_nos with positional/named constructors, omitted fields, &a->prox, and identity"
             <| fun () ->
                 let src =
-                    "estrutura No:\n"
+                    "registro No:\n"
                     + "    valor: Num\n"
                     + "    prox: *No\n"
                     + "\n"
@@ -153,7 +153,7 @@ let structPointerTests =
             testCase "MEM-02: struct fields with explicit DefaultValue evaluate when omitted and can be overridden"
             <| fun () ->
                 let src =
-                    "estrutura Config:\n"
+                    "registro Config:\n"
                     + "    limite: Num = 10 + 5\n"
                     + "    ativo: Bool = verdadeiro\n"
                     + "    nome: String\n"
@@ -171,7 +171,7 @@ let structPointerTests =
             testCase "MEM-02 & MEM-03: Linked-list insertion sort from exemplo_completo.lae executes iteratively"
             <| fun () ->
                 let src =
-                    "estrutura No:\n"
+                    "registro No:\n"
                     + "    valor: Num\n"
                     + "    prox: *No\n"
                     + "\n"
@@ -223,7 +223,7 @@ let structPointerTests =
             testCase "MEM-02 & MEM-03: Binary Search Tree (inserir_arvore, em_ordem, altura) from exemplo_completo.lae"
             <| fun () ->
                 let src =
-                    "estrutura NoArvore:\n"
+                    "registro NoArvore:\n"
                     + "    valor: Num\n"
                     + "    esquerda: *NoArvore\n"
                     + "    direita: *NoArvore\n"
@@ -301,7 +301,7 @@ let structPointerTests =
 
                 let d3 =
                     runFault (
-                        "estrutura No:\n"
+                        "registro No:\n"
                         + "    valor: Num\n"
                         + "a = No(1)\n"
                         + "p = &a\n"
@@ -313,14 +313,14 @@ let structPointerTests =
                 Expect.stringContains d3.Hint.Value "(*p)->valor" "Dica deve sugerir (*p)->valor"
 
                 let d4 =
-                    runFault ("estrutura No:\n" + "    valor: Num\n" + "a = No(1)\n" + "y = a->inexistente\n")
+                    runFault ("registro No:\n" + "    valor: Num\n" + "a = No(1)\n" + "y = a->inexistente\n")
 
                 Expect.equal d4.Code DiagnosticCodes.UndefinedField "Campo inexistente deve retornar LAE3013"
 
             testCase "MEM-05: Cyclic structs format safely without hanging and are reclaimed by Machine.collectGarbage"
             <| fun () ->
                 let src =
-                    "estrutura No:\n"
+                    "registro No:\n"
                     + "    valor: Num\n"
                     + "    prox: *No\n"
                     + "\n"
@@ -354,5 +354,5 @@ let structPointerTests =
                 Expect.equal
                     (state.Memory.AllStructs() |> Seq.length)
                     0
-                    "Nenhuma estrutura cíclica deve permanecer no heap após GC"
+                    "Nenhum registro cíclico deve permanecer no heap após GC"
         ]

@@ -34,7 +34,7 @@ let private variable snapshot name =
 let private structId (cell: CellSnapshot) =
     match cell.Value with
     | VStructPtr id -> id
-    | value -> failtestf "Esperava referência de estrutura, obtive %A" value
+    | value -> failtestf "Esperava referência de registro, obtive %A" value
 
 let private vectorId (cell: CellSnapshot) =
     match cell.Value with
@@ -407,7 +407,7 @@ let dsaConformance =
                 Expect.equal
                     (field live sid "prox").PointerTarget
                     (Some(HeapStruct sid))
-                    "Ciclo de estrutura sobrevive à coleta com raiz"
+                    "Ciclo de registro sobrevive à coleta com raiz"
 
                 Expect.equal
                     ((vectorCells live vid).Head.PointerTarget)

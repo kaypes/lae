@@ -1,12 +1,12 @@
 const { CompletionItemKind: Kind } = require("vscode-languageserver/node");
 
 const identifier = "[_\\p{L}\\p{Nl}][_\\p{L}\\p{Nl}\\p{Nd}]*";
-const reserved = "func estrutura se senao enquanto para em passo retorna const pare continue e ou nega".split(" ");
+const reserved = "func registro se senao enquanto para em passo retorna const pare continue e ou nega".split(" ");
 const literals = ["verdadeiro", "falso", "nulo"];
 const types = ["Num", "Bool", "String"];
 const builtins = ["imprima", "afirme", "tamanho", "adicionar", "inserir", "remover"];
 const beforeCursor = new RegExp(`${identifier}$`, "u");
-const declaration = new RegExp(`^( *)(?:(func|estrutura|const|para) +)?(${identifier})(.*)$`, "u");
+const declaration = new RegExp(`^( *)(?:(func|registro|const|para) +)?(${identifier})(.*)$`, "u");
 const simpleAssignment = new RegExp(`^(?:\\s*:\\s*\\**${identifier})?\\s*=(?!=)`, "u");
 const parameter = new RegExp(`^\\s*(${identifier})`, "u");
 
@@ -70,7 +70,7 @@ function catalog(source, cursor, caretLine) {
         if (!match) continue;
         const [, , kind, name, rest] = match;
         if (reserved.includes(name) || literals.includes(name)) continue;
-        if (kind === "func" || kind === "estrutura") {
+        if (kind === "func" || kind === "registro") {
             const parameters = [];
             const locals = new Map();
             globals.set(name, kind === "func" ? Kind.Function : Kind.Struct);
@@ -85,7 +85,7 @@ function catalog(source, cursor, caretLine) {
                     if (declared) parameters.push(declared[1]);
                 }
             }
-        } else if (owner?.kind === "estrutura") {
+        } else if (owner?.kind === "registro") {
             if (!kind && /^\s*(?:[=:]|$)/.test(rest)) {
                 owner.parameters.push(name);
                 fields.set(name, Kind.Field);

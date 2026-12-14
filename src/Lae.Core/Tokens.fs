@@ -11,7 +11,7 @@ module Tokens =
         | Bool of bool
         | Null
         | KwFunc
-        | KwEstrutura
+        | KwRegistro
         | KwSe
         | KwSenao
         | KwEnquanto
@@ -65,7 +65,7 @@ module Tokens =
             Map.ofList
                 [
                     "func", TokenKind.KwFunc
-                    "estrutura", TokenKind.KwEstrutura
+                    "registro", TokenKind.KwRegistro
                     "se", TokenKind.KwSe
                     "senao", TokenKind.KwSenao
                     "enquanto", TokenKind.KwEnquanto

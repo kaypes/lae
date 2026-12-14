@@ -25,7 +25,7 @@ let traceJsonTests =
                 "End-to-end tracer: pointer + vector program exports valid schemaVersion='1.0' snapshot and trace JSON"
             <| fun () ->
                 let src =
-                    "estrutura No:\n"
+                    "registro No:\n"
                     + "    valor: Num\n"
                     + "    prox: *No\n"
                     + "n = No(10, nulo)\n"
@@ -55,7 +55,7 @@ let traceJsonTests =
                     0
                     "Snapshot JSON deve conter células"
 
-                Expect.equal (snapObj.GetProperty("structs").GetArrayLength()) 1 "Snapshot JSON deve conter 1 estrutura"
+                Expect.equal (snapObj.GetProperty("structs").GetArrayLength()) 1 "Snapshot JSON deve conter 1 registro"
                 Expect.equal (snapObj.GetProperty("vectors").GetArrayLength()) 1 "Snapshot JSON deve conter 1 vetor"
 
                 Expect.equal
@@ -275,7 +275,7 @@ let traceJsonTests =
 
                 // 2. Temporary unreachable structs exceeding 20 total allocations must succeed because GC runs before faulting
                 let tempSrc =
-                    "estrutura Caixa:\n"
+                    "registro Caixa:\n"
                     + "    a: Num\n"
                     + "    b: Num\n"
                     + "x = nulo\n"
@@ -291,7 +291,7 @@ let traceJsonTests =
                     ExecutionStatus.Completed
                     "Alocações temporárias recicladas pelo GC não devem disparar LAE3016"
 
-                Expect.equal tempSession.CurrentSnapshot.Output [ "25" ] "Última estrutura alocada deve estar intacta"
+                Expect.equal tempSession.CurrentSnapshot.Output [ "25" ] "Último registro alocado deve estar intacto"
 
                 Expect.isGreaterThan
                     tempSession.InterpreterMetrics.GcCollections
@@ -343,7 +343,7 @@ let traceJsonTests =
                 "Byte-for-byte determinism: repeated runs of pointer/struct/vector program yield identical compact and indented JSON"
             <| fun () ->
                 let src =
-                    "estrutura No:\n"
+                    "registro No:\n"
                     + "    valor: Num\n"
                     + "    prox: *No\n"
                     + "a = No(1, nulo)\n"
@@ -403,7 +403,7 @@ let traceJsonTests =
                     "Frame único deve ser <global>"
 
                 Expect.equal (snapEl.GetProperty("cells").GetArrayLength()) 0 "Programa vazio deve ter 0 células"
-                Expect.equal (snapEl.GetProperty("structs").GetArrayLength()) 0 "Programa vazio deve ter 0 estruturas"
+                Expect.equal (snapEl.GetProperty("structs").GetArrayLength()) 0 "Programa vazio deve ter 0 registros"
                 Expect.equal (snapEl.GetProperty("vectors").GetArrayLength()) 0 "Programa vazio deve ter 0 vetores"
 
                 Expect.equal
@@ -452,7 +452,7 @@ let traceJsonTests =
             testCase "Cyclic struct and cyclic vector serialize cleanly without StackOverflow or JsonException"
             <| fun () ->
                 let src =
-                    "estrutura No:\n"
+                    "registro No:\n"
                     + "    valor: Num\n"
                     + "    prox: *No\n"
                     + "a = No(7, nulo)\n"
@@ -526,7 +526,7 @@ let traceJsonTests =
                 "Full trace JSON exposes complete schema fields with strictly ascending sorted cell/struct/vector IDs"
             <| fun () ->
                 let src =
-                    "estrutura Par:\n"
+                    "registro Par:\n"
                     + "    z: Num\n"
                     + "    a: Num\n"
                     + "p1 = Par(1, 2)\n"
